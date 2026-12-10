@@ -7,7 +7,7 @@ dropped, so downstream code can decide how to handle gaps.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import date
 from typing import Optional
 
@@ -102,6 +102,59 @@ def _merge_by_max(facts: dict, tags: list[str], instant: bool,
     return merged
 
 
+def annual_period_dates(facts: dict,
+                        as_of: str | None = None) -> dict[int, dict]:
+    """{fiscal_year: {"period_end": ISO, "filed": ISO}} for annual periods.
+
+    The parser already reads `end` and discards everything but its year (see
+    `_annual_values_for_tag`), which is right for building statements and
+    throws away the two dates a filing calendar needs: when the period
+    actually closed, and when the 10-K reporting it first appeared.
+
+    Scanned over the income statement's duration tags only. Every filer
+    reports something there, and walking all of us-gaap would be hundreds of
+    tags per company for two dates.
+
+    `filed` is the EARLIEST filing that carries the period, not the latest.
+    A fiscal year appears again as the comparative column of the following
+    year's 10-K, so the latest filing reporting FY2025 is usually the FY2026
+    report — a year of apparent lag that no company ever took. The earliest
+    is the original filing, which is what a lag measures.
+
+    `period_end` is the latest end date seen for the year, so a 52/53-week
+    filer with two annual periods closing in one calendar year resolves to
+    the later of them; the pair can in that rare case come from different
+    periods, which shifts a derived lag by a few days and no more.
+    """
+    out: dict[int, dict] = {}
+    for item, tags in ALL_MAPS["income_statement"].items():
+        if item in INSTANT_ITEMS:
+            continue
+        for tag in tags:
+            for f in _facts_for_tag(facts, tag):
+                if not str(f.get("form", "")).startswith("10-K"):
+                    continue
+                if "start" not in f or "end" not in f:
+                    continue
+                try:
+                    end = _parse(f["end"])
+                    span = (end - _parse(f["start"])).days
+                except (ValueError, TypeError):
+                    continue
+                if not (350 <= span <= 380):
+                    continue
+                filed = f.get("filed")
+                if as_of is not None and (filed is None or filed > as_of):
+                    continue
+                rec = out.setdefault(end.year, {"period_end": None,
+                                                "filed": None})
+                if rec["period_end"] is None or f["end"] > rec["period_end"]:
+                    rec["period_end"] = f["end"]
+                if filed and (rec["filed"] is None or filed < rec["filed"]):
+                    rec["filed"] = filed
+    return out
+
+
 @dataclass
 class Financials:
     ticker: str
@@ -110,6 +163,14 @@ class Financials:
     balance_sheet: pd.DataFrame
     cash_flow: pd.DataFrame
     years: list[int]
+    # Fiscal year -> the period's own end date, and the date the 10-K
+    # reporting it was first filed. Both ISO strings, both possibly absent.
+    # The frames are indexed by year because that is what every model here
+    # needs; these two carry the dates the year label was derived from, for
+    # anything that has to reason about the filing calendar rather than the
+    # figures. See annual_period_dates.
+    period_ends: dict = field(default_factory=dict)
+    filed_dates: dict = field(default_factory=dict)
 
     def latest_year(self) -> int:
         return self.years[-1]
@@ -154,6 +215,7 @@ def build_financials(facts: dict, ticker: str = "", n_years: int = 5,
                 df.at[item, y] = by_year.get(y, float("nan"))
         return df
 
+    dates = annual_period_dates(facts, as_of)
     return Financials(
         ticker=ticker or entity,
         entity_name=entity,
@@ -161,6 +223,10 @@ def build_financials(facts: dict, ticker: str = "", n_years: int = 5,
         balance_sheet=to_df(statements["balance_sheet"]),
         cash_flow=to_df(statements["cash_flow"]),
         years=years,
+        period_ends={y: dates[y]["period_end"] for y in years
+                     if dates.get(y, {}).get("period_end")},
+        filed_dates={y: dates[y]["filed"] for y in years
+                     if dates.get(y, {}).get("filed")},
     )
 
 

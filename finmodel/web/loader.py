@@ -85,6 +85,14 @@ def model_to_rows(model: ThreeStatementModel, cik: int, ticker: str, name: str,
             return _f(df.at[item, year])
         return None
 
+    # The dates behind the fiscal-year label. statements.build_financials
+    # resolves them from the filings themselves; without them the integer
+    # year is all the database holds and a filing calendar cannot be
+    # derived from it. getattr, because a light stand-in Financials (see
+    # _light_model) carries the frames and not these.
+    period_ends = getattr(fin, "period_ends", None) or {}
+    filed_dates = getattr(fin, "filed_dates", None) or {}
+
     history = []
     for y in fin.years:
         ocf = g(cf, "operating_cash_flow", y)
@@ -104,6 +112,8 @@ def model_to_rows(model: ThreeStatementModel, cik: int, ticker: str, name: str,
             "total_assets": g(bs, "total_assets", y),
             "total_equity": g(bs, "total_equity", y),
             "total_debt": debt,
+            "period_end": period_ends.get(int(y)),
+            "filed_date": filed_dates.get(int(y)),
         })
     return company, history
 

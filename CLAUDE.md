@@ -66,6 +66,9 @@ finmodel/
   quant/credit.py      Merton structural credit (equity as call on assets)
   quant/montecarlo.py  multivariate path simulation (normal/t/bootstrap/block),
                        MC VaR + ES with simulation error
+  web/atlas.py         Market Atlas sector strip + market summary (both surfaces)
+  web/rail.py          right rail: Portfolio/Watchlist (browser store) + Upcoming
+  web/events.py        dated events from providers; derived 10-K filing windows
   web/store.py         DB layer; DATABASE_URL picks sqlite (dev) or postgres (prod)
   web/schema.sql       Postgres DDL (SQLITE_DDL in store.py mirrors it)
   web/loader.py        ThreeStatementModel -> DB rows; the scheduled worker's core
@@ -361,6 +364,8 @@ python test_dcf.py        # DCF recomputed independently + sensitivity monotonic
 python test_quant.py      # BS textbook value + parity, optimizer, VaR=z·σ, factor ranks
 python test_montecarlo.py # exact lognormal quantile at 6 horizons, t crossover,
                           # block-vs-iid autocorrelation, quantile stderr
+python test_atlas.py      # sector medians, the filer floor, the dark palette
+python test_rail.py       # filing windows, the panels, the per-row licence gate
 ```
 
 All tests are known-answer or analytic-identity checks on synthetic data and run
@@ -468,6 +473,111 @@ for both. Tested by `test_atlas.py`, offline.
   `points="85.0,nan"`, which a browser draws as nothing — indistinguishable
   from a legitimately flat mark. pandas produces NaN for every missing
   cell, so this was the common case. It is filtered now.
+
+## The right rail: Portfolio, Watchlist, Upcoming (finmodel/web/rail.py)
+
+The screener is two columns. The sector strip stays full width above both;
+the main column keeps the tools and the table; the rail (~316px, stacking
+below at narrow widths) carries three panels. One module renders them for
+BOTH surfaces — `build_site.py` for the static page, `views/screener.py`
+through `ui` — like atlas.py, and for the same reason. Tested by
+`test_rail.py`, offline, plus browser checks in `test_web.py` and
+`test_streamlit.py`.
+
+- **The lists live in the viewer's browser, behind `list / add / remove`.**
+  The static site is files on a CDN with no server to write to, so a DB
+  table could only ever be filled by the Streamlit app and the published
+  site would have no lists at all. The interface is three calls wide so a
+  table can replace the store later without touching the panels.
+- **Every storage read and write is wrapped.** `localStorage` throws in a
+  private window and where site data is blocked, and returns null after a
+  clear. All three cases render the empty state. The same applies to
+  `SessionLists`, which is the Streamlit half: `st.session_state`, not a
+  new third-party component, so the panels are shared and only the backing
+  store differs. It is per session there and per browser on the static
+  page, and the note under the panels says which — never "your portfolio",
+  which would imply an account.
+- **Only tickers in the loaded dataset can be stored**, and an unknown one
+  is dropped at render as well as refused at add. A stored ticker with no
+  data behind it draws a row of blank cells, which reads as missing data
+  about a real company rather than as a typo.
+- **An absent reading is an EMPTY cell.** Not a dash, which reads as a
+  value in a column of numbers, and not a zero, which is a different claim.
+  The row stays intact. `rail._num` applies the `glyphs._vals` rule (NaN is
+  missing) on both surfaces, and `railNum` does the same in the browser.
+- **Two renderers, one set of column definitions.** Only the browser can
+  know what is in its own storage, so the static page renders its rows in
+  JS; the columns come from `rail.COLUMNS` injected into that JS, because
+  the two surfaces showing different columns is the divergence that would
+  be invisible until someone compared them side by side.
+
+### Upcoming is a list of events from providers, not a list of filings
+
+- **The panel renders `Event`s and never asks where one came from.** Each
+  row carries `kind` (filing / earnings / economic), `source`, `licence`
+  and `exact`. Adding a government release calendar or a vendor earnings
+  feed means writing a provider and listing it in `rail.providers_for`; it
+  must not mean reopening the panel.
+- **The licence is per ROW, and it is the existing gate.** US government
+  calendars (SEC, BLS, BEA, Census, the Fed) are government work and
+  publishable; a vendor compilation sits where the price and profile
+  columns sit. `ui.strip_market_events` reads the same module-level
+  `SERVE_MARKET_DATA` as `ui.strip_market`, and is passed to
+  `events.collect` as the gate — there is no second switch. Filtering per
+  row means an unlicensed vendor feed cannot blank a public-domain
+  calendar beside it.
+- **The derived filing window is a first-class provider, not a
+  placeholder.** It is the only one that needs no network and no vendor,
+  and it answers a different question from an earnings date.
+- **It reads three things from a company's own filings and assumes
+  nothing else**: the cadence (median gap between its period ends, taken
+  from the filer rather than assumed to be 365 days — a 52/53-week
+  retailer is not), the next period end, and the lag between a period
+  closing and the 10-K appearing. The lag's observed spread is the width
+  of the window, floored at ten days: two filings that landed on the same
+  day are not evidence that the next one will.
+- **`filed` is the EARLIEST filing carrying a period, not the latest.** A
+  fiscal year reappears as the comparative column of the next year's
+  10-K, so the latest filing reporting FY2025 is usually the FY2026
+  report — a year of apparent lag no company ever took.
+- **A window, never a date.** `events.window_label` prints "late Aug
+  2027", or "Mar 2027" when the band is wider than twelve days, or
+  "Feb–Mar". Calling a 30-day statutory band "mid March" would claim a
+  fortnight of precision it has not got.
+- **Nothing is produced where the history cannot support it**: fewer than
+  two period ends, an implausible cadence, or a window that has already
+  closed. That last one means the filing has almost certainly been made
+  and this dataset is behind; projecting to the cycle after it would
+  quietly skip a year. Those companies are counted, not drawn.
+- **The empty state names the provider it is waiting on.** No data yet,
+  nothing due, and a licence gate closed over every row look identical
+  otherwise. An earlier draft of this panel shipped plausible sample dates
+  and was rejected; a derivation that silently falls back to a guess is
+  the same failure with better manners.
+
+### The schema change this needed
+
+`financial_history` stored `fiscal_year` as an integer label and nothing
+else, while `statements.py` reads real period end dates and deliberately
+ignores the filer's own `fy` tag. So the dates behind the label were being
+discarded at the DB boundary.
+
+- `statements.annual_period_dates` resolves `{year: period_end, filed}`
+  over the income statement's duration tags, and `Financials` carries
+  `period_ends` / `filed_dates`. `web/loader.py` writes them into the new
+  `period_end` and `filed_date` columns, in `schema.sql` and the
+  `SQLITE_DDL` mirror alike.
+- **The migration runs on the WRITE path only.** `CREATE TABLE IF NOT
+  EXISTS` does nothing to an existing table, so `upsert_history` calls
+  `ensure_history_columns` once per process. It is deliberately NOT in
+  `init_schema`: the app opens the committed `data/sp500.db` on every
+  start, and a schema change triggered by someone merely viewing a page
+  would rewrite a file in the repository.
+- **The existing dataset therefore has no period_end, and the panel is
+  empty until the worker next runs.** `Database.filing_period_rows`
+  returns `[]` rather than raising when the columns are absent, which is
+  what makes that an honest empty state instead of a traceback on the
+  screener.
 
 ## Dark is the default (tokens.DEFAULT_DARK)
 

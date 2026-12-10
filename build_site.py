@@ -139,6 +139,11 @@ tr.ghead:hover td{background:var(--bg)}
 # fit into this page's furniture lives here.
 _ATLAS_PAGE_CSS = """
 .atlas{margin:0 0 14px}
+/* A grid child will not shrink below the intrinsic width of a wide table
+   unless it is told it may, and the screener table is wider than the
+   column. Without this the rail is pushed off the page instead of the
+   table scrolling, which is what `.scroll` is there for. */
+.atlas-main{min-width:0}
 .atlas-note{margin:10px 2px 18px;color:var(--faint);font-size:11.5px;
   line-height:1.55;max-width:95ch}
 """
@@ -315,6 +320,11 @@ summary{cursor:pointer;color:var(--accent)}
      browser. If the strip is absent the page below is unaffected. -->
 __ATLAS__
 
+<!-- Two columns: the screener keeps the width it had, and the rail carries
+     the lists and the filing calendar. One column below 1100px, with the
+     rail under the table rather than squeezed beside it. -->
+<div class="atlas-grid">
+<div class="atlas-main">
 <div class="tools">
   <input type="search" id="q" placeholder="Ticker or company" aria-label="Search">
   <select id="sector"><option value="">All sectors</option></select>
@@ -334,6 +344,15 @@ __ATLAS__
   <thead><tr id="hrow"></tr></thead>
   <tbody id="rows"></tbody>
 </table></div>
+</div>
+
+<!-- Portfolio and Watchlist render their rows in the browser: the tickers
+     live in localStorage, and a file on a CDN has no server to ask. The
+     markup, the columns and the empty states come from web/rail.py, which
+     the Streamlit rail also uses. Upcoming is rendered here at build time
+     from the event providers. -->
+__RAIL__
+</div>
 
 <footer>
   <p id="vintage"></p>
@@ -787,6 +806,11 @@ document.getElementById('disc').remove();
 
 statCards(); header(); render();
 
+// The right rail's browser store and renderer, from web/rail.py so the
+// panels, columns and empty states are defined once for both surfaces. It
+// uses `esc` and `health` from this page.
+__RAILJS__
+
 // A company is addressable. Opening one writes #c/TICKER, so a link can be
 // sent to someone and lands on that company rather than the bare table;
 // closing clears it, and the browser back button closes the page because
@@ -831,8 +855,31 @@ def atlas_section(db) -> str:
             % atlas.MIN_FILERS)
 
 
+def rail_section(db) -> str:
+    """The right rail, with Upcoming resolved at build time.
+
+    The two list panels ship with empty tables: their tickers are in the
+    visitor's browser, so there is nothing for a build to put in them. The
+    Upcoming panel is the opposite — the filing windows are the same for
+    every visitor and derived from a scan of the whole history table, so it
+    is computed once here rather than shipped as rows and a reducer.
+
+    Like the sector strip, this must fail as decoration: a bad read gives
+    an empty panel that says what it is waiting on, and the screener beside
+    it is untouched.
+    """
+    from finmodel.web import rail
+
+    try:
+        rows = db.filing_period_rows()
+    except Exception:
+        rows = []
+    upcoming = rail.upcoming_html(rows, serve_market_data=SERVE_MARKET_DATA)
+    return rail.rail_html(upcoming=upcoming, href_fmt="#c/{t}")
+
+
 def build(db, title: str) -> str:
-    from finmodel.web import atlas as _atlas
+    from finmodel.web import atlas as _atlas, rail as _rail
 
     data = collect(db)
     payload = json.dumps(data, separators=(",", ":"), allow_nan=False)
@@ -841,10 +888,13 @@ def build(db, title: str) -> str:
     return (TEMPLATE
             .replace("__TITLE__", title)
             .replace("__ATLAS__", atlas_section(db))
+            .replace("__RAILJS__", _rail.rail_js())
+            .replace("__RAIL__", rail_section(db))
             .replace("__DATA__", payload)
             .replace("__LIGHT__", _tok.css_vars_compat(False))
             .replace("__DARK__", _tok.css_vars_compat(True))
-            .replace("__ATLASCSS__", _atlas.CSS + _ATLAS_PAGE_CSS)
+            .replace("__ATLASCSS__", _atlas.CSS + _ATLAS_PAGE_CSS
+                     + _rail.CSS)
             .replace("__GLYPHCSS__", _GLYPH_CSS))
 
 

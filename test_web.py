@@ -202,6 +202,46 @@ check("the strip never emits a NaN into the document",
       ">nan<" not in _whtml.lower() and ",nan" not in _whtml.lower())
 _wide.close()
 
+# --- the right rail -------------------------------------------------------
+# Three panels, on this surface as well as in Streamlit. The tickers live
+# in localStorage, so the two list panels ship with an empty table and a
+# renderer; what has to be in the document is the frame, the empty state
+# and the store.
+check("the page is two columns with a rail",
+      'class="atlas-grid"' in _html and 'class="rail"' in _html)
+check("the Portfolio panel is rendered",
+      'data-list="portfolio"' in _html and 'data-rows="portfolio"' in _html)
+check("the Watchlist panel is rendered",
+      'data-list="watchlist"' in _html and 'data-rows="watchlist"' in _html)
+check("the Upcoming panel is rendered", 'data-list="upcoming"' in _html)
+# Markup only: the renderer in the page's script carries the row template
+# and the panel selectors too, so counting over the whole document counts
+# the JavaScript as well as the document it writes into.
+_markup = _html.split('<script id="data"')[0]
+check("both lists ship empty, with an empty state rather than a blank box",
+      _markup.count('class="rl-empty"') >= 2
+      and 'class="rtk"' not in _markup)
+check("each list has an add affordance", _markup.count("data-add=") == 2)
+check("the rail says the list is kept in this browser only",
+      "this browser only" in _html and "not visible to anyone else" in _html)
+check("the browser store is on the page and every call is wrapped",
+      "localStorage.getItem(RAIL_KEYS" in _html
+      and "localStorage.setItem(RAIL_KEYS" in _html
+      and _html.count("catch (e) { return") >= 2)
+check("a ticker outside the dataset cannot be stored",
+      "RAIL_KNOWN.has(t)" in _html)
+check("the rail never emits a NaN into the document",
+      ">nan<" not in _html.lower())
+
+# Upcoming is derived from each company's own filing history. This fixture
+# has none recorded past its window, so the correct output is an empty
+# panel that says what it is waiting on — not a sample row.
+check("Upcoming states what it is waiting on when a provider has nothing",
+      ('class="ev"' in _html) or ("Waiting on" in _html))
+check("and invents no dated row",
+      not _re.search(r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+                     r"\s+\d{1,2}\b", _html))
+
 # Dark is the default: the unqualified :root carries it, and light is
 # reached by asking. A page that defaults to light again would pass every
 # other check here.
