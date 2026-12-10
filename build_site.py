@@ -49,6 +49,8 @@ COLUMNS = [
     ("sector_percentile", "Sector rank", "pctl"),
 ]
 
+LOGO_DIR = Path(__file__).resolve().parent / "site" / "logos"
+
 DISCLAIMER = ("Annual SEC filing data, as last filed. "
               "Not investment advice.")
 
@@ -122,6 +124,7 @@ def collect(db) -> dict:
         # Emitted from ScorecardConfig rather than restated in JS, so the
         # page cannot show one threshold while the score uses another.
         "thresholds": _thresholds(),
+        "logos": LOGO_DIR.is_dir() and any(LOGO_DIR.glob("*.png")),
     }
 
 
@@ -198,6 +201,10 @@ footer p{margin:0}
 .fine{opacity:.75}
 /* --- company page ------------------------------------------------- */
 .dtk{font-weight:650;letter-spacing:-.02em}
+.named{display:flex;align-items:center;max-width:230px}
+.named span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#dname .gl-mono{width:24px;height:24px;flex:0 0 24px;font-size:10px;
+  border-radius:6px;margin-right:9px}
 .dsc{color:var(--faint);font-size:12px}
 .kpis{display:flex;gap:34px;flex-wrap:wrap;margin:4px 0 14px}
 .kpi .k{display:block;font-size:10px;letter-spacing:.08em;text-transform:uppercase;
@@ -403,6 +410,22 @@ function pctl(v, w=42){
     +'<line x1="0" y1="5.5" x2="'+w+'" y2="5.5" class="gl-track2"/>'
     +'<circle cx="'+(Math.max(0,Math.min(1,v))*w).toFixed(1)+'" cy="5.5" r="2.8" fill="currentColor"/></svg>';
 }
+function monogram(t){
+  const T = String(t||'?').toUpperCase();
+  const base = T.split('-')[0].split('.')[0] || T;
+  const label = base.length > 1 ? base.slice(0,2) : base.slice(0,1);
+  // The monogram is always rendered and the logo sits ON TOP of it. An
+  // image that 404s, times out, or is served as an HTML error page removes
+  // itself and reveals the letters underneath, so a row never shows a
+  // broken-image icon or a hole. That matters because logo coverage is
+  // never complete — some issuers have no usable mark at any source — and
+  // because the whole page must still work if the logo directory is
+  // missing entirely.
+  return '<span class="gl-mono" aria-hidden="true">' + label
+    + (D.logos ? '<img src="logos/' + encodeURIComponent(T) + '.png" alt="" '
+        + 'loading="lazy" onerror="this.remove()">' : '')
+    + '</span>';
+}
 function cell(r, k, kind){
   switch (kind){
     case 'health':   return health(r);
@@ -481,6 +504,9 @@ function rowHTML(r){
     if (kind === 'pct' && typeof v === 'number') cls += v < 0 ? ' neg' : '';
     if (['health','sparkrev','sparkfcf','bullet','tbar','marker','pctl'].includes(kind))
       cls += ' gcell';
+    if (kind === 'text' && k === 'name')
+      return '<td class="named">' + monogram(r.ticker) + '<span>'
+           + esc(r.name || '') + '</span></td>';
     return '<td class="' + cls + '">' + cell(r, k, kind) + '</td>';
   }).join('') + '</tr>';
 }
@@ -586,8 +612,8 @@ function detail(cik) {
   const bench = D.benchmarks[r.sector] || {};
   if (location.hash !== '#c/' + r.ticker) location.hash = 'c/' + r.ticker;
 
-  document.getElementById('dname').innerHTML =
-    '<span class="dtk">' + esc(r.ticker) + '</span> ' + esc(r.name || '');
+  document.getElementById('dname').innerHTML = monogram(r.ticker)
+    + '<span class="dtk">' + esc(r.ticker) + '</span> ' + esc(r.name || '');
   document.getElementById('dmeta').innerHTML = health(r)
     + ' <span class="dsc">' + (r.health_passed ?? '?') + '/' + (r.health_total ?? '?')
     + ' applicable checks</span> · ' + esc(r.sector || '')

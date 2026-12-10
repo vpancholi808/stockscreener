@@ -44,8 +44,16 @@ import pandas as pd
 # outage waiting to happen. Pass allow_large=True if you really mean it.
 MAX_REASONABLE = 1200
 
+# `website` is a plain fact about the company — the address of its own
+# site — not Yahoo's proprietary analytics, which is what SERVE_MARKET_DATA
+# gates. It is collected so a logo can be fetched from the company's OWN
+# domain rather than from a vendor's CDN: Apple's mark served by apple.com
+# is nobody's redistribution question, whereas lifting it out of a data
+# vendor's image host is exactly the thing this project withholds price
+# data to avoid.
 FIELDS = {
     # Yahoo key                 -> our column
+    "website": "website",
     "sector": "yahoo_sector",
     "industry": "yahoo_industry",
     "sharesOutstanding": "shares_outstanding",
@@ -85,6 +93,10 @@ FRACTION_BOUNDS = {
 @dataclass
 class Profile:
     ticker: str
+    # The company's own site. Collected so a logo can be fetched from the
+    # company's domain rather than a data vendor's CDN; it is a fact about
+    # the company, not vendor analytics.
+    website: Optional[str] = None
     yahoo_sector: Optional[str] = None
     yahoo_industry: Optional[str] = None
     shares_outstanding: Optional[float] = None
@@ -192,8 +204,8 @@ def profile_from_info(ticker: str, info: dict) -> Profile:
     data = {"ticker": ticker}
     for key, column in FIELDS.items():
         value = info.get(key)
-        data[column] = value if column in ("yahoo_sector", "yahoo_industry") \
-            else _num(value)
+        data[column] = value if column in ("yahoo_sector", "yahoo_industry",
+                                           "website") else _num(value)
     data["analyst_count"] = (int(data["analyst_count"])
                              if data.get("analyst_count") else None)
     data["dividend_yield"] = _dividend_yield(info)

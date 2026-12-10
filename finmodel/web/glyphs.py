@@ -207,6 +207,35 @@ def spread(v, p25, p50, p75, w=150) -> str:
             f'<circle cx="{pos(v):.1f}" cy="6.5" r="3.2" fill="currentColor"/></svg>')
 
 
+def monogram(ticker: str, name: str = "") -> str:
+    """A ticker tile standing in for a company logo.
+
+    Real logos are keyed on a DOMAIN — logo.clearbit.com/apple.com, and
+    every equivalent service the same way — and this project has no domain
+    for anything. SEC filings do not carry a company website, so there is
+    nothing to look one up with. Yahoo's profile payload does have
+    `website`, which is the route to real marks, but it needs a field
+    added to attach_profiles and a live worker pass before a single logo
+    can render.
+
+    Hotlinking such a service is also not free once it works: it is one
+    request per row, 497 on a full page, and it reports every visitor to
+    that vendor on every page load. For a site that withholds price data
+    over licensing, quietly handing a third party its traffic log is the
+    larger concession of the two.
+
+    So this is monochrome and local: first two characters of the ticker in
+    a tinted tile. It gives the eye something to catch when scanning a
+    long list, and it never fails to load.
+    """
+    t = (ticker or "?").strip().upper()
+    # BRK-B and similar: take the part before the separator.
+    base = t.split("-")[0].split(".")[0] or t
+    label = base[:2] if len(base) > 1 else base[:1]
+    return (f'<span class="gl-mono" title="{name or t}" aria-hidden="true">'
+            f'{label}</span>')
+
+
 CSS = """
 .gl{vertical-align:middle;color:var(--ink)}
 .gl-na{color:var(--faint)}
@@ -228,4 +257,13 @@ CSS = """
 .gl-health i{width:3.5px;height:10px;border-radius:.5px;background:currentColor}
 .gl-health i.on{opacity:.85}
 .gl-health i.off{opacity:.14}
+.gl-mono{display:inline-flex;align-items:center;justify-content:center;
+  width:19px;height:19px;border-radius:5px;flex:0 0 19px;
+  background:color-mix(in srgb, currentColor 9%, transparent);
+  color:var(--mute);font-size:8.5px;font-weight:700;letter-spacing:.02em;
+  vertical-align:middle;margin-right:8px;font-variant-numeric:normal;
+  user-select:none}
+@supports not (background: color-mix(in srgb, red 9%, transparent)){
+  .gl-mono{background:rgba(128,128,128,.12)}
+}
 """

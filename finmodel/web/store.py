@@ -85,7 +85,7 @@ CREATE TABLE IF NOT EXISTS market_data (
     trailing_eps REAL, forward_eps REAL, payout_ratio REAL,
     target_mean_price REAL, analyst_count INTEGER,
     week52_high REAL, week52_low REAL,
-    yahoo_sector TEXT, yahoo_industry TEXT,
+    yahoo_sector TEXT, yahoo_industry TEXT, website TEXT,
     updated_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
 
@@ -126,7 +126,7 @@ MARKET_COLS = [
     # SERVE_MARKET_DATA is set.
     "trailing_eps", "forward_eps", "payout_ratio", "target_mean_price",
     "analyst_count", "week52_high", "week52_low",
-    "yahoo_sector", "yahoo_industry",
+    "yahoo_sector", "yahoo_industry", "website",
 ]
 
 BENCHMARK_COLS = [

@@ -125,7 +125,8 @@ CREATE TABLE IF NOT EXISTS market_data (
     week52_high         REAL,
     week52_low          REAL,
     yahoo_sector        TEXT,
-    yahoo_industry      TEXT
+    yahoo_industry      TEXT,
+    website             TEXT
 );
 
 

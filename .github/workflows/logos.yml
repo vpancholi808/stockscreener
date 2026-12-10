@@ -1,0 +1,88 @@
+name: fetch logos
+
+# Fetches company logos once and commits them to site/logos/, so the site
+# serves them from its own origin.
+#
+# This is a manual job rather than part of the Pages build on purpose.
+# Logos change rarely, the fetch hits several hundred external hosts, and
+# a build that depends on strangers' uptime is a build that fails for
+# reasons nothing in this repository can fix. Committed images make the
+# page deterministic: if every logo host disappeared tomorrow the site
+# would look exactly the same.
+#
+# The sandbox this project is developed in reaches none of these hosts, so
+# this workflow is the only place the fetch can actually run.
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Number of tickers (0 = all)"
+        required: false
+        default: "25"
+      force:
+        description: "Refetch logos already committed"
+        type: boolean
+        required: false
+        default: false
+      commit:
+        description: "Commit the results"
+        type: boolean
+        required: false
+        default: true
+
+permissions:
+  contents: write
+
+jobs:
+  logos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-core.txt pillow requests
+
+      - name: Fetch
+        env:
+          DATABASE_URL: sqlite:///data/sp500.db
+          EDGAR_USER_AGENT: ${{ secrets.EDGAR_USER_AGENT }}
+        run: |
+          python fetch_logos.py --out site/logos \
+            --limit "${{ github.event.inputs.limit || '25' }}" \
+            ${{ github.event.inputs.force == 'true' && '--force' || '' }}
+
+      - name: Report
+        if: always()
+        run: |
+          n=$(ls site/logos/*.png 2>/dev/null | wc -l)
+          echo "::notice::site/logos now holds $n PNG files"
+          # Distinct file sizes: a source that quietly starts returning one
+          # placeholder for every ticker produces hundreds of identical
+          # files and looks like success in the count alone.
+          d=$(ls -l site/logos/*.png 2>/dev/null | awk '{print $5}' | sort -u | wc -l)
+          echo "::notice::$d distinct file sizes across $n files"
+          du -sh site/logos 2>/dev/null || true
+
+      - name: Commit
+        if: github.event.inputs.commit != 'false'
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add site/logos
+          if git diff --cached --quiet; then
+            echo "::notice::no new logos to commit"
+          else
+            n=$(git diff --cached --name-only | wc -l)
+            git commit -m "Add $n company logos fetched at build time"
+            git push
+            echo "::notice::committed $n files"
+          fi
