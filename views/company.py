@@ -9,13 +9,53 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pandas as pd
 import streamlit as st
 
-from finmodel.web import ui
+from finmodel.scorecard import display_checks
+from finmodel.web import glyphs as G, tokens as T, ui
 
 SEVERITY_ICON = {
     "strength": "✅", "positive": "✅",
     "concern": "⚠️", "negative": "⚠️",
     "watch": "👁️", "neutral": "•", "context": "•",
 }
+
+
+
+_PAGE_CSS = """
+.cohead{display:flex;align-items:center;gap:10px;padding-bottom:12px;
+  border-bottom:1px solid var(--line);margin-bottom:16px;flex-wrap:wrap}
+.cohead .gl-mono{width:26px;height:26px;flex:0 0 26px;font-size:10.5px;
+  border-radius:6px;margin-right:2px}
+.ctk{font-size:18px;font-weight:650;letter-spacing:-.02em;color:var(--ink)}
+.cnm{font-size:14px;color:var(--mute)}
+.cmeta{font-size:11px;color:var(--faint)}
+.cright{margin-left:auto}
+.kpis{display:flex;gap:34px;flex-wrap:wrap;margin:2px 0 14px}
+.kpi .k{display:block;font-size:10px;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--faint);margin-bottom:3px}
+.kpi .v{font-size:21px;font-variant-numeric:tabular-nums;letter-spacing:-.02em;
+  color:var(--ink)}
+.kpi .d{font-size:11.5px;color:var(--mute);margin-left:5px}
+.lg{display:flex;gap:18px;font-size:10.5px;color:var(--faint);margin:-2px 0 4px}
+.lg span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:9px;height:9px;border-radius:2px;background:currentColor;opacity:.16}
+.swl{width:12px;height:2px;background:currentColor;border-radius:2px}
+.sect{font-size:10px!important;font-weight:650!important;letter-spacing:.1em;
+  text-transform:uppercase;color:var(--faint);margin:24px 0 10px;
+  padding-bottom:7px;border-bottom:1px solid var(--line);line-height:1.4}
+.checks{display:grid;grid-template-columns:repeat(2,1fr);gap:0 32px}
+.chk{display:flex;align-items:baseline;gap:9px;padding:6px 0;
+  border-bottom:1px solid var(--hair);font-variant-numeric:tabular-nums;
+  font-size:12.5px;color:var(--ink)}
+.chk .dot{font-size:8px;width:9px}
+.chk.pass .dot{color:var(--up)}
+.chk.fail .dot{color:var(--down)}
+.chk.na .dot{color:var(--faint)}
+.chk .cn{flex:1}
+.chk .cv{font-weight:550}
+.chk .ct{font-size:10.5px;color:var(--faint);width:60px;text-align:right}
+.chk.na .cv{color:var(--faint);font-weight:400}
+@media (max-width:760px){.checks{grid-template-columns:1fr}}
+"""
 
 
 def finding_list(items: list[dict], empty: str) -> None:
@@ -59,22 +99,78 @@ name = company.get("name") or ticker
 sector = company.get("sector") or "Unknown"
 fy = company.get("fiscal_year")
 
-st.header(f"{name} ({ticker})")
-st.caption(f"{sector} · FY{fy} as filed · data quality "
-           f"{company.get('data_quality') or '—'}")
+# --- identity, anchor visual and scorecard --------------------------------
+# Rendered as markup rather than st.header + five st.metric cards, for the
+# same reason the screener is: the health segments, the hero chart and the
+# threshold ticks are SVG, and st.metric can only show a number with a
+# caption. st.markdown(unsafe_allow_html=True), never st.html — st.html
+# sanitises <svg> away and leaves the layout standing with its glyphs gone.
+_hist = company.get("history") or []
+_score = company.get("health_score")
 
-# --- headline numbers -----------------------------------------------------
-c1, c2, c3, c4, c5 = st.columns(5)
-c1.metric("Health", ui.health_label(company.get("health_passed"),
-                                    company.get("health_total")),
-          help="Checks passed out of the 12-metric scorecard.")
-pct = company.get("sector_percentile")
-c2.metric("Sector rank",
-          f"{pct * 100:.0f}th" if pct is not None else "—",
-          help=f"Percentile within {sector}, not the whole market.")
-c3.metric("Revenue", ui.fmt_money(company.get("revenue")))
-c4.metric("Revenue growth", ui.fmt_pct(company.get("revenue_growth")))
-c5.metric("ROIC", ui.fmt_pct(company.get("roic")))
+
+def _v(key):
+    """None for NaN as well as missing; a NaN width renders as nothing."""
+    x = company.get(key)
+    return None if x is None or (isinstance(x, float) and x != x) else x
+
+
+def _fmt(kind):
+    return {"pct": ui.fmt_pct, "x": ui.fmt_x, "num": ui.fmt_num}.get(kind, ui.fmt_num)
+
+
+_kpis = [
+    ("Revenue", ui.fmt_money(_v("revenue")), ui.fmt_pct(_v("revenue_growth")) + " YoY"),
+    ("Free cash flow", ui.fmt_money(_v("fcf")), ui.fmt_pct(_v("fcf_margin")) + " margin"),
+    ("Operating margin", ui.fmt_pct(_v("operating_margin")), ""),
+    ("Return on capital", ui.fmt_pct(_v("roic")), ""),
+    ("Sector rank",
+     f"{_v('sector_percentile')*100:.0f}%" if _v("sector_percentile") is not None else "—",
+     f"within {sector}"),
+]
+
+_checks_html = ""
+for _k, _label, _cmp, _t, _kind in display_checks():
+    _val = _v(_k)
+    # An absent input is N/A, never a failure: a lender reports no gross
+    # profit and is not thereby unhealthy.
+    _st = None if _val is None else (_val >= _t if _cmp == "ge" else _val <= _t)
+    _cls = "na" if _st is None else ("pass" if _st else "fail")
+    _dot = "·" if _st is None else ("●" if _st else "○")
+    _checks_html += (
+        f'<div class="chk {_cls}"><span class="dot">{_dot}</span>'
+        f'<span class="cn">{_label}</span>'
+        f'<span class="cv">{"n/a" if _val is None else _fmt(_kind)(_val)}</span>'
+        f'<span class="ct">{"≥ " if _cmp == "ge" else "≤ "}{_fmt(_kind)(_t)}</span></div>')
+
+st.markdown(
+    f"<style>{G.CSS}{_PAGE_CSS}</style>"
+    f'<div class="cohead">{G.monogram(ticker)}'
+    f'<span class="ctk">{ticker}</span><span class="cnm">{name}</span>'
+    f'{G.health(company.get("health_passed"), company.get("health_total"), T.band(_score))}'
+    f'<span class="cmeta">{company.get("health_passed")}/'
+    f'{company.get("health_total")} applicable</span>'
+    f'<span class="cmeta cright">{sector} · FY{fy} as filed</span></div>'
+    f'<div class="kpis">'
+    + "".join(f'<div class="kpi"><span class="k">{k}</span>'
+              f'<span class="v">{v}</span>'
+              + (f'<span class="d">{d}</span>' if d else "") + "</div>"
+              for k, v, d in _kpis)
+    + "</div>"
+    + (G.dual_chart(_hist) +
+       '<div class="lg"><span><i class="sw"></i>Revenue</span>'
+       '<span><i class="swl"></i>Free cash flow</span></div>'
+       if len(_hist) > 1 else "")
+    + f'<div class="sect">Health scorecard</div>'
+    f'<div class="checks">{_checks_html}</div>',
+    unsafe_allow_html=True)
+
+st.caption(
+    "Dashed ticks are the scorecard thresholds. A missing input counts as "
+    "**n/a, not a failure** — a lender reports no gross profit and is not "
+    "thereby unhealthy — so the denominator is the number of checks that "
+    "apply."
+)
 
 tab_fin, tab_peers, tab_research = st.tabs(
     ["Financials", "Versus sector", "Research note"])

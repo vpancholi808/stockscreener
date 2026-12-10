@@ -56,21 +56,9 @@ DISCLAIMER = ("Annual SEC filing data, as last filed. "
 
 
 def _thresholds() -> list:
-    """The twelve checks, in display order, as (key, label, cmp, value)."""
-    from finmodel.scorecard import ScorecardConfig
-    c = ScorecardConfig()
-    return [
-        ["gross_margin", "Gross margin", "ge", c.min_gross_margin, "pct"],
-        ["operating_margin", "Operating margin", "ge", c.min_operating_margin, "pct"],
-        ["fcf_margin", "FCF margin", "ge", c.min_fcf_margin, "pct"],
-        ["roe", "Return on equity", "ge", c.min_roe, "pct"],
-        ["roic", "Return on capital", "ge", c.min_roic, "pct"],
-        ["cash_conversion", "Cash conversion", "ge", c.min_cash_conversion, "x"],
-        ["net_debt_to_ebitda", "Net debt / EBITDA", "le", c.max_net_debt_to_ebitda, "x"],
-        ["debt_to_equity", "Debt / equity", "le", c.max_debt_to_equity, "x"],
-        ["interest_coverage", "Interest coverage", "ge", c.min_interest_coverage, "x"],
-        ["current_ratio", "Current ratio", "ge", c.min_current_ratio, "x"],
-    ]
+    """From scorecard.display_checks, so the page and the score agree."""
+    from finmodel.scorecard import display_checks
+    return [list(c) for c in display_checks()]
 
 
 def collect(db) -> dict:

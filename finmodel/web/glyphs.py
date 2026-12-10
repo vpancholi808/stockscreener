@@ -236,6 +236,43 @@ def monogram(ticker: str, name: str = "") -> str:
             f'{label}</span>')
 
 
+def dual_chart(series, w=760, h=170, pad=22, bars="revenue", line="fcf") -> str:
+    """Revenue as bars with free cash flow over it — the company page's
+    anchor visual.
+
+    Not a price chart: this project does not serve prices, and for a
+    fundamentals tool the gap between what a company books and what it
+    actually converts to cash is the more useful anchor anyway.
+    """
+    rows = [r for r in (series or ()) if r.get(bars) is not None]
+    if len(rows) < 2:
+        return NA
+    b = [float(r.get(bars) or 0) for r in rows]
+    l = [float(r.get(line) or 0) for r in rows]
+    hi = max(max(b), max(l)) or 1.0
+    ih = h - 32
+    step = (w - pad * 2) / len(b)
+    bw = step * 0.46
+    rects, pts = [], []
+    for i, v in enumerate(b):
+        cx = pad + step * i + step / 2
+        bh = v / hi * ih
+        rects.append(f'<rect x="{cx-bw/2:.1f}" y="{ih-bh+6:.1f}" '
+                     f'width="{bw:.1f}" height="{bh:.1f}" rx="1.5" class="gl-l1"/>')
+        pts.append((cx, ih - l[i] / hi * ih + 6))
+    poly = " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
+    dots = "".join(f'<circle cx="{x:.1f}" cy="{y:.1f}" r="2.6" '
+                   f'fill="currentColor"/>' for x, y in pts)
+    labs = "".join(
+        f'<text x="{pad+step*i+step/2:.1f}" y="{h-6}" text-anchor="middle" '
+        f'class="gl-ax">FY{str(r.get("fiscal_year",""))[2:]}</text>'
+        for i, r in enumerate(rows))
+    return (f'<svg class="gl gl-hero" viewBox="0 0 {w} {h}" width="100%" '
+            f'height="{h}">{"".join(rects)}'
+            f'<polyline points="{poly}" fill="none" stroke="currentColor" '
+            f'stroke-width="1.8" stroke-linejoin="round"/>{dots}{labs}</svg>')
+
+
 CSS = """
 .gl{vertical-align:middle;color:var(--ink)}
 .gl-na{color:var(--faint)}
@@ -257,6 +294,8 @@ CSS = """
 .gl-health i{width:3.5px;height:10px;border-radius:.5px;background:currentColor}
 .gl-health i.on{opacity:.85}
 .gl-health i.off{opacity:.14}
+.gl-hero{color:var(--ink);display:block}
+.gl-ax{font-size:9.5px;fill:var(--faint);letter-spacing:.06em}
 .gl-mono{display:inline-flex;align-items:center;justify-content:center;
   width:19px;height:19px;border-radius:5px;flex:0 0 19px;
   background:color-mix(in srgb, currentColor 9%, transparent);
