@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pandas as pd
 import streamlit as st
 
-from finmodel.web import glyphs as G, tokens as T, ui
+from finmodel.web import atlas as A, glyphs as G, rail as R, tokens as T, ui
 
 
 def _fb(v) -> str:
@@ -186,10 +186,10 @@ def column_config() -> dict:
 
 
 # --------------------------------------------------------------------------
-st.title("Equity health screener")
+st.title("Market Atlas")
 st.caption(
-    "Financial health, forensic accounting checks and peer-relative ranking, "
-    "computed from SEC filings. No estimates, no price targets, no verdicts."
+    "Sector cash conversion and a company-level health screen, computed from "
+    "SEC filings. No estimates, no price targets, no verdicts."
 )
 
 if not ui.require_data():
@@ -202,6 +202,24 @@ c2.metric("Pass screen", f"{stats.get('passing') or 0:,}")
 c3.metric("Sectors", stats.get("sectors") or 0)
 c4.metric("Latest FY", stats.get("latest_year") or "—")
 c5.metric("Backend", ui.backend_name())
+
+# --------------------------------------------------------------------------
+# Sector strip and market summary. Rendered through st.markdown, never
+# st.html: st.html sanitises <svg> out, which once shipped a screener with
+# every sparkline missing while the generated markup was perfectly correct
+# and every test passed.
+# --------------------------------------------------------------------------
+_atlas = ui.load_atlas_html()
+if _atlas:
+    st.markdown(f"<style>{G.CSS}{A.CSS}</style>{_atlas}",
+                unsafe_allow_html=True)
+    st.caption(
+        "Each card is the **median free-cash-flow margin** across that "
+        f"sector's filers, by fiscal year. A year counts only where at least "
+        f"{A.MIN_FILERS} constituents have filed it, so the span and the "
+        "filer count differ between cards — fiscal years do not align. A "
+        "dotted rule marks zero wherever a sector's median goes negative."
+    )
 
 # --------------------------------------------------------------------------
 # filters
@@ -294,33 +312,110 @@ df = ui.strip_market(pd.DataFrame(rows))
 shown = [(k, lab) for k, lab, _ in DISPLAY if k in df.columns]
 table = df[[k for k, _ in shown]]
 
-left, right = st.columns([3, 1])
-with left:
-    st.subheader(f"{total:,} match" + ("" if total == 1 else "es")
-                 + (f" — showing {len(table):,}" if total > len(table) else ""))
-with right:
-    st.download_button(
-        "Download CSV",
-        df.to_csv(index=False).encode(),
-        file_name="screen.csv",
-        mime="text/csv",
-        width="stretch",
+# --------------------------------------------------------------------------
+# Two columns: the screener keeps the main column, the rail carries the
+# lists and the filing calendar. The same shape as the static page, from
+# the same module — shipping a panel on one surface and not the other is
+# the mistake this project has made twice.
+# --------------------------------------------------------------------------
+# The sketch's rail is 316px. Streamlit sizes columns by ratio inside the
+# content area, so the weight is set to land near that at a normal window
+# and the panels are written to survive narrower: measured at a 1280px
+# window with the sidebar open, 3:1 gave a 173px rail and clipped the last
+# reading off every row.
+main_col, rail_col = st.columns([3, 1.2], gap="medium")
+
+with main_col:
+    left, right = st.columns([3, 1])
+    with left:
+        st.subheader(f"{total:,} match" + ("" if total == 1 else "es")
+                     + (f" — showing {len(table):,}" if total > len(table)
+                        else ""))
+    with right:
+        st.download_button(
+            "Download CSV",
+            df.to_csv(index=False).encode(),
+            file_name="screen.csv",
+            mime="text/csv",
+            width="stretch",
+        )
+
+    # Rendered as one HTML table rather than st.dataframe. A dataframe shows
+    # numbers and nothing else: the sparklines, health segments, margin
+    # bullets and threshold marks are SVG, and sector grouping with sticky
+    # headers is not something a dataframe can express at all. glyphs.py is
+    # server-side Python for exactly this reason - the static site and this
+    # page draw the same marks from the same code, so they cannot drift the
+    # way the two palettes once did.
+    st.markdown(_table_html(df), unsafe_allow_html=True)
+
+    st.caption(
+        "Grouped by sector, best first. **Colour marks exceptions only** - a "
+        "healthy row is black, so the eye catches the problems. Sparklines "
+        "show five-year direction. Dashed ticks are the scorecard thresholds. "
+        "Open any ticker on the **Company** page for the full statements."
     )
 
-# Rendered as one HTML table rather than st.dataframe. A dataframe shows
-# numbers and nothing else: the sparklines, health segments, margin
-# bullets and threshold marks are SVG, and sector grouping with sticky
-# headers is not something a dataframe can express at all. glyphs.py is
-# server-side Python for exactly this reason - the static site and this
-# page draw the same marks from the same code, so they cannot drift the
-# way the two palettes once did.
-st.markdown(_table_html(df), unsafe_allow_html=True)
+# --------------------------------------------------------------------------
+# The right rail. The tickers live in the browser on the static site; here
+# there is no browser store to reach from Python and no third-party
+# component is being added for one, so st.session_state backs the same
+# three calls (list / add / remove) and the panels are rendered by the same
+# module. Per session rather than per browser, and the note under the
+# panels says so rather than implying it syncs.
+# --------------------------------------------------------------------------
+with rail_col:
+    st.markdown(f"<style>{G.CSS}{R.CSS}</style>", unsafe_allow_html=True)
 
-st.caption(
-    "Grouped by sector, best first. **Colour marks exceptions only** - a "
-    "healthy row is black, so the eye catches the problems. Sparklines show "
-    "five-year direction. Dashed ticks are the scorecard thresholds. Open "
-    "any ticker on the **Company** page for the full statements."
-)
+    _index = {}
+    try:
+        _index = ui.load_company_index()
+    except Exception:
+        _index = {}
+    _lists = R.SessionLists(st.session_state, known=_index.keys())
+
+    for _kind in (R.PORTFOLIO, R.WATCHLIST):
+        # The panel markup is written into a slot created BEFORE the
+        # widgets below it, so the add controls read underneath the table
+        # while the list they change is drawn after they have run. Writing
+        # the panel first would show the previous run's list.
+        _slot = st.container()
+        # The input takes the full width and the two buttons share the row
+        # below it. Three controls side by side in a 316px rail truncates
+        # the labels to "A…" and "R…", which is what the first attempt
+        # rendered.
+        _typed = st.text_input(
+            f"Add to {R.TITLES[_kind]}", key=f"rail_in_{_kind}",
+            placeholder="Ticker", label_visibility="collapsed")
+        _c2, _c3 = st.columns(2)
+        _msg = ""
+        if _c2.button("Add", key=f"rail_add_{_kind}", width="stretch"):
+            if not R.normalise(_typed):
+                _msg = "Type a ticker first."
+            elif not _lists.add(_kind, _typed):
+                # Rejected, and which reason it was: an unknown ticker must
+                # not be stored, because a stored ticker with no data draws
+                # a row of blanks that reads as missing data, not a typo.
+                _t = R.normalise(_typed)
+                if _t not in _index:
+                    _msg = f"{_t} is not in this dataset."
+                elif _t in _lists.list(_kind):
+                    _msg = f"{_t} is already on the list."
+                else:
+                    _msg = f"The list is full at {R.MAX_TICKERS}."
+        if _c3.button("Remove", key=f"rail_del_{_kind}", width="stretch"):
+            if not _lists.remove(_kind, _typed):
+                _msg = f"{R.normalise(_typed) or 'That ticker'} is not on the list."
+        with _slot:
+            st.markdown(
+                R.list_panel(_kind, R.rows_for(_index, _lists.list(_kind)),
+                             href_fmt="company?ticker={t}", add_form=False,
+                             message=_msg, removable=False),
+                unsafe_allow_html=True)
+
+    # Upcoming: whatever the event providers returned, or a plain statement
+    # of which one it is waiting on. Never a sample row.
+    st.markdown(ui.load_upcoming_html(), unsafe_allow_html=True)
+    st.caption(R.SESSION_NOTE)
 
 ui.footer()

@@ -142,6 +142,80 @@ def load_history_map() -> dict:
 
 
 @st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+def load_atlas_html() -> str:
+    """The Market Atlas strip and summary, as markup, cached like every
+    other read here.
+
+    Cached as the rendered string rather than as the series objects: the
+    aggregation is a scan of the whole history table and Streamlit re-runs
+    the script on every keystroke in the search box. The markup depends on
+    nothing the widgets change, so one computation serves every rerun.
+
+    Returns "" when there is nothing to draw. The strip is decoration over
+    a screener whose numbers stand on their own, so a failure here must
+    cost the strip and not the page — `atlas.from_database` swallows the
+    read, and an empty series renders no frame rather than an empty one.
+    """
+    from . import atlas
+    try:
+        return atlas.atlas_html(atlas.from_database(get_db()))
+    except Exception:
+        return ""
+
+
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+def load_company_index() -> dict:
+    """{TICKER: company row} — the rail's lookup for a stored ticker.
+
+    One read for the whole table, like load_history_map: the rail redraws
+    on every rerun and Streamlit reruns on every keystroke, so a query per
+    stored ticker would be a round trip per character typed in the search
+    box. Goes through Database.screen rather than new SQL here.
+    """
+    from . import rail
+    rows = get_db().screen(sort_by="ticker", desc=False, limit=10000)["rows"]
+    return rail.company_index(rows)
+
+
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+def load_upcoming_html() -> str:
+    """The Upcoming panel, as markup, cached like every other read here.
+
+    Cached as the rendered string for the same reason the sector strip is:
+    the derivation is a scan of the whole history table and depends on
+    nothing a widget changes. The TTL also means the day rolling over is
+    picked up without a restart.
+
+    Returns the empty panel on any failure. The rail sits beside a screener
+    that stands on its own, so a broken read costs a panel and not a page —
+    the rule `atlas.from_database` follows.
+    """
+    from . import rail
+    try:
+        rows = get_db().filing_period_rows()
+    except Exception:
+        rows = []
+    return rail.upcoming_html(rows, serve_market_data=SERVE_MARKET_DATA,
+                              gate=strip_market_events)
+
+
+def strip_market_events(evs: list) -> list:
+    """The licensing gate, applied to calendar rows instead of columns.
+
+    Same switch as `strip_market` and the `MARKET_FIELDS` column filter,
+    read from the same module-level flag — not a second gate. A row from a
+    US government calendar (SEC, BLS, BEA, Census, the Fed) is government
+    work and publishable; a vendor's compilation of earnings dates is in
+    the same position as the price and profile columns, so it is withheld
+    unless SERVE_MARKET_DATA is set. Per row, so an unlicensed vendor feed
+    never blanks a public-domain calendar beside it.
+    """
+    if SERVE_MARKET_DATA:
+        return list(evs or ())
+    return [e for e in (evs or ()) if getattr(e, "publishable", False)]
+
+
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
 def load_benchmarks(sector: str) -> list[dict]:
     rows = get_db().benchmarks(sector)
     if SERVE_MARKET_DATA:
@@ -204,6 +278,10 @@ def clear_caches() -> None:
     load_company.clear()
     load_universe.clear()
     load_tickers.clear()
+    load_history_map.clear()
+    load_atlas_html.clear()
+    load_company_index.clear()
+    load_upcoming_html.clear()
     load_benchmarks.clear()
     load_research.clear()
 

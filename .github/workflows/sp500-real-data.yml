@@ -164,7 +164,7 @@ jobs:
           # data generally is not redistributable.
         run: |
           python build_site.py --out site/index.html \
-            --title "S&P 500 Equity Health Screener"
+            --title "Market Atlas · S&P 500"
           cp site/index.html site/404.html
           ls -la site/
 

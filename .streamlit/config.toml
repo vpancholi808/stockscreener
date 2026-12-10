@@ -5,15 +5,20 @@
 # "Secrets" box of your Streamlit Cloud app settings.
 
 [theme]
-# The glass theme in finmodel/web/theme.py paints the real surfaces, and it
-# needs to show through Streamlit's own. These values are what remains
-# visible around it — chiefly the chrome Streamlit draws before the injected
-# CSS applies, so they match the light palette rather than fighting it.
-base = "light"
-primaryColor = "#1c6a86"
-backgroundColor = "#e9edf2"
-secondaryBackgroundColor = "#dfe6ec"
-textColor = "#152430"
+# The theme in finmodel/web/theme.py paints the real surfaces, and it needs
+# to show through Streamlit's own. These values are what remains visible
+# around it — chiefly the chrome Streamlit draws before the injected CSS
+# applies — so they must match the palette, not fight it.
+#
+# Dark is the default (tokens.DEFAULT_DARK). TOML cannot import Python, so
+# these four values are copies of finmodel/web/tokens.DARK and are the one
+# place a hex is repeated. test_atlas.py asserts they still match, because a
+# silent drift here shows up as light chrome flashing under a black page.
+base = "dark"
+primaryColor = "#7ba6ff"            # tokens.DARK["accent"]
+backgroundColor = "#0a0a0b"         # tokens.DARK["bg"]
+secondaryBackgroundColor = "#121214" # tokens.DARK["panel"]
+textColor = "#e9e9ec"               # tokens.DARK["ink"]
 font = "sans serif"
 
 [browser]

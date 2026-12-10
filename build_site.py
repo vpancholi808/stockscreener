@@ -134,6 +134,20 @@ tr.ghead:hover td{background:var(--bg)}
 .gbar{display:block;height:3px;background:var(--up);border-radius:2px;opacity:.8}
 """
 
+# Page-level placement for the shared atlas markup. The cards, their type
+# and their colours come from atlas.CSS, which both surfaces use; only the
+# fit into this page's furniture lives here.
+_ATLAS_PAGE_CSS = """
+.atlas{margin:0 0 14px}
+/* A grid child will not shrink below the intrinsic width of a wide table
+   unless it is told it may, and the screener table is wider than the
+   column. Without this the rail is pushed off the page instead of the
+   table scrolling, which is what `.scroll` is there for. */
+.atlas-main{min-width:0}
+.atlas-note{margin:10px 2px 18px;color:var(--faint);font-size:11.5px;
+  line-height:1.55;max-width:95ch}
+"""
+
 TEMPLATE = """<!doctype html>
 <html lang="en">
 <head>
@@ -142,13 +156,19 @@ TEMPLATE = """<!doctype html>
 <title>__TITLE__</title>
 <meta name="description" content="Equity health screening computed from SEC filings.">
 <style>
-/* Same design system as frontier.html: frosted panels over a fixed gradient
-   mesh, cool and bright in light mode, warm and deep in dark. Every colour is
-   a token so both themes are designed rather than inverted. */
-:root{__LIGHT__}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){__DARK__}}
+/* DARK IS THE DEFAULT (tokens.DEFAULT_DARK). The unqualified :root carries
+   the dark palette, so a visitor who has expressed no preference gets it;
+   light is reached by asking for it, either through the system setting or
+   through the toggle, and neither palette is an inversion of the other —
+   both are written against their own ground in tokens.py. The order below
+   matters: the explicit data-theme rules come last so the toggle always
+   beats the media query. */
+:root{__DARK__}
+@media (prefers-color-scheme:light){:root:not([data-theme="dark"]){__LIGHT__}}
+:root[data-theme="light"]{__LIGHT__}
 :root[data-theme="dark"]{__DARK__}
 __GLYPHCSS__
+__ATLASCSS__
 body{margin:0;background:var(--base);color:var(--ink);
   font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,
   "Helvetica Neue",Arial,sans-serif;-webkit-text-size-adjust:100%}
@@ -293,6 +313,18 @@ summary{cursor:pointer;color:var(--accent)}
   <div class="stats" id="stats"></div>
 </header>
 
+<!-- Sector strip and market summary, rendered at build time rather than
+     from the embedded JSON. The aggregation is a scan of the whole filing
+     history and its result is the same for every visitor, so computing it
+     once here is cheaper than shipping the rows and a reducer to each
+     browser. If the strip is absent the page below is unaffected. -->
+__ATLAS__
+
+<!-- Two columns: the screener keeps the width it had, and the rail carries
+     the lists and the filing calendar. One column below 1100px, with the
+     rail under the table rather than squeezed beside it. -->
+<div class="atlas-grid">
+<div class="atlas-main">
 <div class="tools">
   <input type="search" id="q" placeholder="Ticker or company" aria-label="Search">
   <select id="sector"><option value="">All sectors</option></select>
@@ -312,6 +344,15 @@ summary{cursor:pointer;color:var(--accent)}
   <thead><tr id="hrow"></tr></thead>
   <tbody id="rows"></tbody>
 </table></div>
+</div>
+
+<!-- Portfolio and Watchlist render their rows in the browser: the tickers
+     live in localStorage, and a file on a CDN has no server to ask. The
+     markup, the columns and the empty states come from web/rail.py, which
+     the Streamlit rail also uses. Upcoming is rendered here at build time
+     from the event providers. -->
+__RAIL__
+</div>
 
 <footer>
   <p id="vintage"></p>
@@ -727,8 +768,11 @@ document.getElementById('csv').onclick = () => {
 };
 
 document.getElementById('theme').onclick = () => {
+  // Dark is the default, so an unset attribute means dark and the first
+  // click must go to light. Reading the attribute alone and flipping to
+  // 'dark' would make the first press appear to do nothing.
   const now = document.documentElement.getAttribute('data-theme');
-  const next = now === 'dark' ? 'light' : 'dark';
+  const next = now === 'light' ? 'dark' : 'light';
   document.documentElement.setAttribute('data-theme', next);
   try { localStorage.setItem('theme', next); } catch (e) {}
 };
@@ -762,6 +806,11 @@ document.getElementById('disc').remove();
 
 statCards(); header(); render();
 
+// The right rail's browser store and renderer, from web/rail.py so the
+// panels, columns and empty states are defined once for both surfaces. It
+// uses `esc` and `health` from this page.
+__RAILJS__
+
 // A company is addressable. Opening one writes #c/TICKER, so a link can be
 // sent to someone and lands on that company rather than the bare table;
 // closing clears it, and the browser back button closes the page because
@@ -785,23 +834,76 @@ routeFromHash();
 """
 
 
+def atlas_section(db) -> str:
+    """The Market Atlas strip, or nothing at all.
+
+    Decoration over a screener that stands on its own, so a failure here
+    costs the strip and not the build: `atlas.from_database` swallows the
+    read and an empty series renders no markup rather than an empty frame.
+    """
+    from finmodel.web import atlas
+    series = atlas.from_database(db)
+    body = atlas.atlas_html(series)
+    if not body:
+        return ""
+    return (body + '<p class="atlas-note">Each card is the median '
+            'free-cash-flow margin across that sector’s filers, by '
+            'fiscal year. A year counts only where at least %d constituents '
+            'have filed it, so the span and the filer count differ between '
+            'cards — fiscal years do not align. A dotted rule marks zero '
+            'wherever a sector’s median goes negative.</p>'
+            % atlas.MIN_FILERS)
+
+
+def rail_section(db) -> str:
+    """The right rail, with Upcoming resolved at build time.
+
+    The two list panels ship with empty tables: their tickers are in the
+    visitor's browser, so there is nothing for a build to put in them. The
+    Upcoming panel is the opposite — the filing windows are the same for
+    every visitor and derived from a scan of the whole history table, so it
+    is computed once here rather than shipped as rows and a reducer.
+
+    Like the sector strip, this must fail as decoration: a bad read gives
+    an empty panel that says what it is waiting on, and the screener beside
+    it is untouched.
+    """
+    from finmodel.web import rail
+
+    try:
+        rows = db.filing_period_rows()
+    except Exception:
+        rows = []
+    upcoming = rail.upcoming_html(rows, serve_market_data=SERVE_MARKET_DATA)
+    return rail.rail_html(upcoming=upcoming, href_fmt="#c/{t}")
+
+
 def build(db, title: str) -> str:
+    from finmodel.web import atlas as _atlas, rail as _rail
+
     data = collect(db)
     payload = json.dumps(data, separators=(",", ":"), allow_nan=False)
     # </script> inside the JSON would terminate the block early.
     payload = payload.replace("</", "<\\/")
     return (TEMPLATE
             .replace("__TITLE__", title)
+            .replace("__ATLAS__", atlas_section(db))
+            .replace("__RAILJS__", _rail.rail_js())
+            .replace("__RAIL__", rail_section(db))
             .replace("__DATA__", payload)
             .replace("__LIGHT__", _tok.css_vars_compat(False))
             .replace("__DARK__", _tok.css_vars_compat(True))
+            .replace("__ATLASCSS__", _atlas.CSS + _ATLAS_PAGE_CSS
+                     + _rail.CSS)
             .replace("__GLYPHCSS__", _GLYPH_CSS))
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", default="site/index.html")
-    ap.add_argument("--title", default="S&P 500 Equity Health Screener")
+    # The page is the Market Atlas dashboard now: sector strip, market
+    # summary, then the screener table. The title follows it.
+    ap.add_argument("--title", default="Market Atlas \u00b7 S&P 500")
     args = ap.parse_args()
 
     from finmodel.web.store import Database

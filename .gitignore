@@ -43,6 +43,12 @@ reports/
 # CI rebuilds it from real data on every run.
 !site/*.html
 
+# Layout mocks and the throwaway generators behind them. They query sqlite
+# directly, hardcode tickers and carry placeholder panels, so they must not
+# be mistaken for the shipped implementation — which lives in
+# finmodel/web/atlas.py and goes through the Database class.
+.design/
+
 # ---------------------------------------------------------------------------
 # Python
 # ---------------------------------------------------------------------------

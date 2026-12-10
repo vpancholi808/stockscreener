@@ -69,6 +69,12 @@ CREATE TABLE IF NOT EXISTS financial_history (
     revenue REAL, gross_profit REAL, operating_income REAL, net_income REAL,
     ebitda REAL, operating_cash_flow REAL, capex REAL, fcf REAL,
     total_assets REAL, total_equity REAL, total_debt REAL,
+    -- The period's own end date and the date the 10-K reporting it was
+    -- first filed. `fiscal_year` is an integer label; a filing calendar
+    -- needs the dates behind it. Both ISO text, both nullable: every row
+    -- written before these columns existed has them empty, and the
+    -- Upcoming panel says so rather than guessing.
+    period_end TEXT, filed_date TEXT,
     PRIMARY KEY (cik, fiscal_year)
 );
 CREATE INDEX IF NOT EXISTS history_cik_idx ON financial_history (cik);
@@ -138,7 +144,17 @@ HISTORY_COLS = [
     "cik", "fiscal_year", "revenue", "gross_profit", "operating_income",
     "net_income", "ebitda", "operating_cash_flow", "capex", "fcf",
     "total_assets", "total_equity", "total_debt",
+    "period_end", "filed_date",
 ]
+
+# Columns added to `financial_history` after the table first shipped. A
+# database created by an older build has the table and not these columns, so
+# every write would fail on it; `ensure_history_columns` adds what is
+# missing. Called from the WRITE path only (loader), never from
+# init_schema: the app opens the committed dataset read-only in effect, and
+# a schema change triggered by someone merely viewing a page would rewrite a
+# file in the repository.
+HISTORY_ADDED_COLS = (("period_end", "TEXT"), ("filed_date", "TEXT"))
 
 # Columns a client is allowed to sort or filter on. Whitelisted because these
 # names are interpolated into SQL; never let a request supply a raw column.
@@ -180,6 +196,7 @@ class Database:
     url: str = ""
     _conn: Any = None
     is_postgres: bool = False
+    _history_checked: bool = False
 
     def __post_init__(self):
         self.url = self.url or os.environ.get("DATABASE_URL") or _default_url()
@@ -229,6 +246,44 @@ class Database:
             cur.executescript(SQLITE_DDL)
         conn.commit()
 
+    def ensure_history_columns(self) -> list[str]:
+        """Add the `financial_history` columns a newer build expects.
+
+        `CREATE TABLE IF NOT EXISTS` does nothing to a table that already
+        exists, so a database written by an earlier build keeps the old
+        column set and every insert against the new one fails. This adds
+        only what is missing and returns the names it added.
+
+        Write path only. Never raises: a backend that refuses the ALTER
+        leaves the caller to fail on the insert with a clearer message than
+        a migration error would give.
+        """
+        added: list[str] = []
+        try:
+            conn = self.connect()
+            cur = conn.cursor()
+            if self.is_postgres:
+                cur.execute(
+                    "SELECT column_name FROM information_schema.columns "
+                    "WHERE table_name = 'financial_history'")
+                have = {r[0] for r in cur.fetchall()}
+            else:
+                cur.execute("PRAGMA table_info(financial_history)")
+                have = {r[1] for r in cur.fetchall()}
+            if not have:                      # table not created yet
+                return []
+            for name, kind in HISTORY_ADDED_COLS:
+                if name in have:
+                    continue
+                cur.execute("ALTER TABLE financial_history ADD COLUMN %s %s"
+                            % (name, kind))
+                added.append(name)
+            if added:
+                conn.commit()
+        except Exception:
+            return added
+        return added
+
     # ---- writes ----------------------------------------------------------
     def upsert_companies(self, rows: list[dict]):
         if not rows:
@@ -253,6 +308,12 @@ class Database:
         if not rows:
             return 0
         conn = self.connect()
+        # Once per process, and only here — the write path. A database from
+        # an earlier build is missing period_end/filed_date, and every
+        # insert below would fail on it.
+        if not self._history_checked:
+            self._history_checked = True
+            self.ensure_history_columns()
         cols = HISTORY_COLS
         marks = ",".join([self.ph] * len(cols))
         if self.is_postgres:
@@ -397,6 +458,57 @@ class Database:
         for row in self._rows_to_dicts(cur):
             out.setdefault(str(row["cik"]), []).append(row)
         return out
+
+    def sector_fcf_rows(self) -> list[dict]:
+        """One row per company per fiscal year: sector, year, revenue, fcf.
+
+        The input to the Market Atlas sector strip (web/atlas.py), which
+        takes the MEDIAN margin per sector per year. The median is computed
+        in Python rather than in SQL because the two backends spell it
+        differently — SQLite has no median at all and Postgres needs
+        PERCENTILE_CONT — and because the filer count behind each year has
+        to come back with the number regardless.
+
+        Rows with a non-positive revenue are dropped here: the margin is
+        fcf/revenue and a non-positive denominator makes it undefined, not
+        extreme. A NULL fcf is dropped too, never read as zero.
+        """
+        conn = self.connect()
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT c.sector AS sector, h.fiscal_year AS fiscal_year, "
+            "h.revenue AS revenue, h.fcf AS fcf "
+            "FROM financial_history h JOIN companies c ON c.cik = h.cik "
+            "WHERE c.sector IS NOT NULL AND h.revenue > 0 "
+            "AND h.fcf IS NOT NULL "
+            "ORDER BY c.sector, h.fiscal_year")
+        return self._rows_to_dicts(cur)
+
+    def filing_period_rows(self) -> list[dict]:
+        """One row per company per fiscal year: ticker, period end, filed.
+
+        The input to the derived filing-window provider (web/events.py),
+        which needs a company's own filing cadence and its own lag between
+        a period closing and the 10-K appearing.
+
+        Returns [] when the columns are absent. A database written before
+        they existed has the table and not the columns, and the honest
+        result is an empty panel that names what it is waiting on — not a
+        traceback on the screener, and not a window invented from a
+        statutory deadline the filer may not be subject to.
+        """
+        try:
+            conn = self.connect()
+            cur = conn.cursor()
+            cur.execute(
+                "SELECT c.ticker AS ticker, h.fiscal_year AS fiscal_year, "
+                "h.period_end AS period_end, h.filed_date AS filed_date "
+                "FROM financial_history h JOIN companies c ON c.cik = h.cik "
+                "WHERE h.period_end IS NOT NULL "
+                "ORDER BY c.ticker, h.fiscal_year")
+            return self._rows_to_dicts(cur)
+        except Exception:
+            return []
 
     def compute_sector_percentiles(self):
         """Rank each company inside its own sector, not against the market.

@@ -20,10 +20,30 @@ Every coloured mark also carries a positional cue that works with the
 colour removed: the threshold bars keep their dashed tick, the leverage
 marker keeps the ring, the sparkline keeps its slope. Colour makes the
 meaning faster to read; it is never the only channel carrying it.
+
+DARK IS THE DEFAULT
+-------------------
+`DEFAULT_DARK` is true and every surface renders dark unless the viewer
+asks for light. Light is not deleted — the toggle and the
+`prefers-color-scheme: light` query still reach it — it is simply no
+longer what you get by saying nothing.
+
+Flipping the default is not a swap of two hex values. The opacities that
+draw every glyph fill were calibrated against white, where a 10% wash of
+a colour is a visible tint; against near-black the same 10% is almost the
+background. So each palette carries its OWN opacities (`fill_op`,
+`track_op`, `l1_op`, `off_op`, ...) and glyphs.py reads them as custom
+properties rather than hard-coding one number for both themes. The same
+goes for the hairlines: `line` on white is a step DOWN in luminance from
+the page and on black a step UP, so the dark value is not the light one
+inverted, it is chosen against its own ground.
 """
 from __future__ import annotations
 
 # --------------------------------------------------------------- palettes
+# Keys ending in `_op` are opacities, not colours. They ride in the palette
+# because they are theme-dependent for the same reason the colours are: a
+# fill that reads as a tint on white disappears on black.
 LIGHT = {
     "bg":      "#ffffff",
     "panel":   "#fcfcfd",
@@ -39,24 +59,53 @@ LIGHT = {
     "down_soft": "rgba(196,85,61,.13)",
     "warn":    "#b4802a",
     "accent":  "#1d4ed8",
+    # glyph opacities (see module docstring)
+    "fill_op":   ".10",
+    "track_op":  ".13",
+    "track2_op": ".15",
+    "tick_op":   ".55",
+    "l1_op":     ".16",
+    "l2_op":     ".38",
+    "l3_op":     ".88",
+    "off_op":    ".14",
+    "mono_pct":  "9%",
 }
 
+# Near-neutral black. The previous value (#0c0f12) carried a blue cast that
+# reads as charcoal at full-screen scale rather than as black; the hue is
+# gone and only a hair of warmth-free lift remains so that panels and
+# hairlines have something to sit against.
 DARK = {
-    "bg":      "#0c0f12",
-    "panel":   "#13171b",
-    "ink":     "#e8edf2",
-    "mute":    "#98a2ad",
-    "faint":   "#6b7681",
-    "line":    "#232a31",
-    "hair":    "#1a2026",
-    "hover":   "#161b21",
-    "up":      "#3fbf97",
-    "up_soft": "rgba(63,191,151,.16)",
-    "down":    "#e2795c",
-    "down_soft": "rgba(226,121,92,.16)",
-    "warn":    "#d9a44b",
-    "accent":  "#6f9dff",
+    "bg":      "#0a0a0b",
+    "panel":   "#121214",
+    "ink":     "#e9e9ec",
+    "mute":    "#9b9ba4",
+    "faint":   "#6f6f79",
+    "line":    "#2b2b31",   # a step UP from the page, not down
+    "hair":    "#1c1c20",
+    "hover":   "#17171a",
+    "up":      "#45c99f",   # lifted for luminance against black
+    "up_soft": "rgba(69,201,159,.18)",
+    "down":    "#eb8468",   # hue distance from `up` preserved
+    "down_soft": "rgba(235,132,104,.18)",
+    "warn":    "#e0ae55",
+    "accent":  "#7ba6ff",
+    # Every fill is roughly doubled: 10% of a colour over white is a tint,
+    # 10% over black is the background.
+    "fill_op":   ".20",
+    "track_op":  ".22",
+    "track2_op": ".26",
+    "tick_op":   ".65",
+    "l1_op":     ".24",
+    "l2_op":     ".46",
+    "l3_op":     ".92",
+    "off_op":    ".22",
+    "mono_pct":  "16%",
 }
+
+# Which palette a surface paints when the viewer has expressed no
+# preference. Read by the static builders and by the Streamlit theme.
+DEFAULT_DARK = True
 
 # ------------------------------------------------------------ type + scale
 TYPE = {
@@ -86,9 +135,15 @@ def band(score: float | None) -> str:
 
 
 def css_vars(dark: bool = False) -> str:
-    """The palette as custom properties, for injection into any page."""
+    """The palette as custom properties, for injection into any page.
+
+    Carries `color-scheme` with it, so the browser paints scrollbars, form
+    controls and the canvas behind the page to match. Without it a dark
+    page keeps a white scrollbar and a white flash before first paint.
+    """
     p = DARK if dark else LIGHT
-    return "".join(f"--{k.replace('_','-')}:{v};" for k, v in p.items())
+    out = "".join(f"--{k.replace('_','-')}:{v};" for k, v in p.items())
+    return out + ("color-scheme:dark;" if dark else "color-scheme:light;")
 
 
 def palette(dark: bool = False) -> dict:

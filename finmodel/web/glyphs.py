@@ -38,14 +38,28 @@ NA = '<span class="gl-na">·</span>'
 
 
 def _vals(series: Iterable, key: Optional[str] = None) -> list[float]:
+    """Usable numbers only.
+
+    NaN is dropped alongside None. `float("nan")` converts without raising,
+    so a NaN used to pass straight through to an SVG coordinate and emit
+    `points="85.0,nan"` — which a browser parses as a broken path and draws
+    as nothing at all. An absent value must render as the faint placeholder,
+    never as a mark that happens to be invisible and never as a zero.
+    pandas produces NaN for every missing cell, so this is the common case,
+    not the exotic one.
+    """
     out = []
     for item in series or ():
         v = item.get(key) if key else item
-        if v is not None:
-            try:
-                out.append(float(v))
-            except (TypeError, ValueError):
-                pass
+        if v is None:
+            continue
+        try:
+            f = float(v)
+        except (TypeError, ValueError):
+            continue
+        if f != f:          # NaN
+            continue
+        out.append(f)
     return out
 
 
@@ -82,6 +96,62 @@ def sparkline(series, key=None, w=58, h=16, fill=True) -> str:
             f'<polyline points="{d}" fill="none" stroke="currentColor" '
             f'stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/>'
             f'<circle cx="{lx:.1f}" cy="{ly:.1f}" r="1.9" fill="currentColor"/></svg>')
+
+
+def area_spark(values: Sequence[float], w: int = 170, h: int = 42,
+               zero_line: bool = True) -> str:
+    """A card-sized area sparkline that bleeds to its container's edges.
+
+    The table sparkline above is 58px of cell and is read as a shape. This
+    one anchors a sector card, where the headline number carries the level
+    and the area carries the path that got there, so it is drawn with
+    `preserveAspectRatio="none"` and stretched to the card's full width.
+
+    THE ZERO BASELINE. A series that goes anywhere near zero is unreadable
+    without one: a sector whose median free-cash-flow margin is -9% draws
+    exactly the same shape as one at +9%, because the window is scaled to
+    its own minimum and maximum. So whenever any value is negative the
+    y-domain is widened to include zero and a dotted rule is drawn there.
+    That covers the persistently-negative case as well as the crossing one
+    — Utilities never crosses zero and is the card that needs the line
+    most, because without it a reader sees a healthy-looking climb.
+
+    Colour still carries direction only (first value against last, as
+    everywhere else); the baseline carries the sign.
+    """
+    vs = _vals(values)
+    if len(vs) < 2:
+        return NA
+    lo, hi = min(vs), max(vs)
+    if lo < 0:
+        hi = max(hi, 0.0)       # zero enters the frame, so the rule shows
+    rng = (hi - lo) or 1.0
+    pad = 3.0
+    span = h - pad * 2
+    step = w / (len(vs) - 1)
+    y = lambda v: h - pad - (v - lo) / rng * span
+    pts = [(i * step, y(v)) for i, v in enumerate(vs)]
+    d = " ".join(f"{a:.1f},{b:.1f}" for a, b in pts)
+    # The fill references ZERO when zero is in frame, and the card's bottom
+    # edge otherwise. An area measured from the bottom of an all-negative
+    # card paints the gap between a deficit and the frame, which is an
+    # artefact of the viewport; measured from zero it paints the deficit
+    # itself, hanging below the rule.
+    zero = ""
+    base = float(h)
+    if lo < 0:
+        base = y(0.0)
+        if zero_line:
+            zero = (f'<line x1="0" y1="{base:.1f}" x2="{w}" y2="{base:.1f}" '
+                    f'class="gl-zero"/>')
+    cls = trend_class(vs)
+    return (f'<svg class="gl gl-area {cls}" width="100%" height="{h}" '
+            f'viewBox="0 0 {w} {h}" preserveAspectRatio="none" '
+            f'aria-hidden="true">'
+            f'<polygon points="0,{base:.1f} {d} {w},{base:.1f}" '
+            f'class="gl-fill"/>{zero}'
+            f'<polyline points="{d}" fill="none" stroke="currentColor" '
+            f'stroke-width="1.6" stroke-linejoin="round"/></svg>')
 
 
 def health(passed: Optional[int], total: Optional[int], band: str = "") -> str:
@@ -328,6 +398,11 @@ def dual_chart(series, w=760, h=170, pad=22, bars="revenue", line="fcf") -> str:
             f'stroke-width="1.8" stroke-linejoin="round"/>{dots}{labs}</svg>')
 
 
+# Every opacity here reads a custom property with the light-mode value as
+# its fallback. The numbers are theme-dependent, not decorative: a 10% wash
+# of a colour is a visible tint on white and is the background on black, so
+# tokens.py ships one set per palette and a surface that defines neither
+# still renders exactly as it did before.
 CSS = """
 .gl{vertical-align:middle;color:var(--ink)}
 .gl-na{color:var(--faint)}
@@ -335,26 +410,31 @@ CSS = """
 .gl-down{color:var(--down)}
 .gl-warn{color:var(--warn)}
 .gl-flat{color:var(--mute)}
-.gl-fill{fill:currentColor;opacity:.10}
-.gl-track{stroke:currentColor;opacity:.13;stroke-width:1}
-.gl-track2{stroke:currentColor;opacity:.15;stroke-width:3;stroke-linecap:round}
-.gl-tick{stroke:currentColor;opacity:.55;stroke-width:1;stroke-dasharray:1.5 1.5}
-.gl-l1{fill:currentColor;opacity:.16}
-.gl-l2{fill:currentColor;opacity:.38}
-.gl-l3{fill:currentColor;opacity:.88}
+.gl-fill{fill:currentColor;opacity:var(--fill-op,.10)}
+.gl-track{stroke:currentColor;opacity:var(--track-op,.13);stroke-width:1}
+.gl-track2{stroke:currentColor;opacity:var(--track2-op,.15);stroke-width:3;
+  stroke-linecap:round}
+.gl-tick{stroke:currentColor;opacity:var(--tick-op,.55);stroke-width:1;
+  stroke-dasharray:1.5 1.5}
+.gl-zero{stroke:currentColor;opacity:var(--tick-op,.55);stroke-width:1;
+  stroke-dasharray:2 3;vector-effect:non-scaling-stroke}
+.gl-area{display:block}
+.gl-l1{fill:currentColor;opacity:var(--l1-op,.16)}
+.gl-l2{fill:currentColor;opacity:var(--l2-op,.38)}
+.gl-l3{fill:currentColor;opacity:var(--l3-op,.88)}
 .gl-health{display:inline-flex;gap:1.5px;color:var(--ink)}
 .gl-health.gl-up{color:var(--up)}
 .gl-health.gl-warn{color:var(--warn)}
 .gl-health.gl-down{color:var(--down)}
 .gl-health i{width:3.5px;height:10px;border-radius:.5px;background:currentColor}
 .gl-health i.on{opacity:.85}
-.gl-health i.off{opacity:.14}
+.gl-health i.off{opacity:var(--off-op,.14)}
 .gl-median{stroke:currentColor;opacity:.45;stroke-width:1}
 .gl-hero{color:var(--ink);display:block}
 .gl-ax{font-size:9.5px;fill:var(--faint);letter-spacing:.06em}
 .gl-mono{display:inline-flex;align-items:center;justify-content:center;
   width:19px;height:19px;border-radius:5px;flex:0 0 19px;
-  background:color-mix(in srgb, currentColor 9%, transparent);
+  background:color-mix(in srgb, currentColor var(--mono-pct,9%), transparent);
   color:var(--mute);font-size:8.5px;font-weight:700;letter-spacing:.02em;
   vertical-align:middle;margin-right:8px;font-variant-numeric:normal;
   user-select:none}

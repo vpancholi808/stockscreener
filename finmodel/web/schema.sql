@@ -79,6 +79,15 @@ CREATE TABLE IF NOT EXISTS financial_history (
     total_assets        DOUBLE PRECISION,
     total_equity        DOUBLE PRECISION,
     total_debt          DOUBLE PRECISION,
+    -- The period's own end date, and the date the 10-K that first reported
+    -- it was filed. `fiscal_year` is an integer label and the parser
+    -- deliberately ignores the filer's own `fy` tag (see CLAUDE.md), so the
+    -- dates behind the label have to be stored to be usable. The derived
+    -- filing-window provider (web/events.py) reads these two and nothing
+    -- else. Nullable: rows written before they existed carry neither, and
+    -- the panel says so instead of guessing.
+    period_end          TEXT,
+    filed_date          TEXT,
     PRIMARY KEY (cik, fiscal_year)
 );
 

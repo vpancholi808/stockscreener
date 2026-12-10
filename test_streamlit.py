@@ -43,6 +43,21 @@ def ok(msg: str) -> None:
     print("  ok    %s" % msg)
 
 
+def widget(items, label: str):
+    """A widget by its LABEL, not its position.
+
+    AppTest returns sidebar widgets after the main body's, so an index into
+    `at.text_input` moves the moment the page grows an input anywhere —
+    which is exactly what adding the right rail did. The label is what the
+    test actually means.
+    """
+    for w in items:
+        if str(w.label).strip().lower() == label.strip().lower():
+            return w
+    raise AssertionError("no widget labelled %r among %s"
+                         % (label, [str(w.label) for w in items]))
+
+
 def run(path: str, timeout: int = 300, **query) -> AppTest:
     at = AppTest.from_file(str(ROOT / path), default_timeout=timeout)
     for k, v in query.items():
@@ -147,13 +162,33 @@ if check(at, "screener"):
     # the running app in a real browser and count the nodes.
     for marker, label in (("gl-health", "health segments"),
                           ("gl-sp", "sparklines"),
-                          ("ghead", "sector group headers")):
+                          ("ghead", "sector group headers"),
+                          ("atlas-strip", "the sector strip"),
+                          ("gl-area", "sector card sparklines"),
+                          ("atlas-sum", "the market summary")):
         if marker in body:
             ok("%s present" % label)
         else:
-            fail("%s missing from the rendered table" % label)
+            fail("%s missing from the rendered page" % label)
 
-    at.toggle[0].set_value(True).run()
+    # Same strip as the static site, from the same module. The strip is
+    # also where a verdict would most naturally creep in, so the page is
+    # checked for one here as well as in test_atlas.py.
+    cards = body.count('class="ix"')
+    if cards >= 5 and cards == body.count("gl gl-area"):
+        ok("sector strip draws %d cards, each with an area sparkline" % cards)
+    else:
+        fail("sector strip drew %d cards and %d sparklines"
+             % (cards, body.count("gl gl-area")))
+    _verdicts = [w for w in ("attractive", "overvalued", "undervalued",
+                             "we recommend", "a buy", "a sell")
+                 if w in body.lower()]
+    if _verdicts:
+        fail("the market summary issued a verdict: %s" % _verdicts)
+    else:
+        ok("the market summary states evidence and no verdict")
+
+    widget(at.toggle, "Only companies passing the screen").set_value(True).run()
     if check(at, "passing-only toggle"):
         passing, _ = screener_rows(at)
         if passing >= total or passing == 0:
@@ -171,9 +206,86 @@ else:
     fail("screener must use st.markdown(unsafe_allow_html=True); "
          "st.html sanitises <svg> and the glyphs vanish")
 
+print("\n[4b] the right rail: portfolio, watchlist, upcoming")
+
+
+def rail_body(at) -> str:
+    return "".join(str(e.body) for e in at.get("markdown"))
+
+
+at = run("views/screener.py")
+if check(at, "screener rail"):
+    body = rail_body(at)
+    for marker, label in (('data-list="portfolio"', "the Portfolio panel"),
+                          ('data-list="watchlist"', "the Watchlist panel"),
+                          ('data-list="upcoming"', "the Upcoming panel")):
+        if marker in body:
+            ok("%s renders" % label)
+        else:
+            fail("%s missing from the rail" % label)
+
+    # Nothing stored yet, so all three must show a sentence rather than an
+    # empty box — and Upcoming must say what it is waiting on rather than
+    # inventing a row.
+    from finmodel.web import rail as _R  # noqa: E402
+
+    if _R.EMPTY[_R.PORTFOLIO][:40] in body and _R.EMPTY[_R.WATCHLIST][:40] in body:
+        ok("both lists show an empty state telling the reader how to fill it")
+    else:
+        fail("a list rendered empty with no empty state")
+    if body.count('class="rtk"') == 0:
+        ok("no rows are drawn for an empty list")
+    else:
+        fail("rows appeared with nothing stored")
+    if _R.SESSION_NOTE[:30] in body or any(
+            _R.SESSION_NOTE[:30] in str(c.value) for c in at.caption):
+        ok("the rail says where the list is kept")
+    else:
+        fail("the rail does not say where the list is kept")
+
+    # An unknown ticker must be refused, not stored: a stored ticker with
+    # no data behind it draws a row of blank cells.
+    widget(at.text_input, "Add to Portfolio").set_value("ZZZZ").run()
+    [b for b in at.button if b.key == "rail_add_portfolio"][0].click().run()
+    if check(at, "rail add unknown"):
+        body = rail_body(at)
+        if "not in this dataset" in body.lower():
+            ok("an unknown ticker is refused with a reason")
+        else:
+            fail("an unknown ticker was not refused")
+        if body.count('class="rtk"') == 0:
+            ok("and nothing was stored for it")
+        else:
+            fail("an unknown ticker produced a row")
+
+    # A real one must appear, with its health glyph and its readings.
+    from finmodel.web.store import Database as _DB  # noqa: E402
+    _known = [r["ticker"] for r in _DB().screen(limit=3)["rows"]]
+    widget(at.text_input, "Add to Portfolio").set_value(_known[0]).run()
+    [b for b in at.button if b.key == "rail_add_portfolio"][0].click().run()
+    if check(at, "rail add known"):
+        body = rail_body(at)
+        if body.count('class="rtk"') == 1 and _known[0] in body:
+            ok("a dataset ticker adds one row (%s)" % _known[0])
+        else:
+            fail("adding %s drew %d rows"
+                 % (_known[0], body.count('class="rtk"')))
+        if "gl-health" in body.split('data-rows="portfolio"')[-1][:800]:
+            ok("the row carries the health glyph")
+        else:
+            fail("the row has no health glyph")
+        # Removal has to work, or the list is a trap.
+        [b for b in at.button if b.key == "rail_del_portfolio"][0].click().run()
+        if check(at, "rail remove"):
+            if rail_body(at).count('class="rtk"') == 0:
+                ok("removing the ticker empties the list again")
+            else:
+                fail("the ticker survived removal")
+
+print("\n[4c] no-match search")
 at = run("views/screener.py")
 if check(at, "screener"):
-    at.text_input[0].set_value("zzzz-no-such-company").run()
+    widget(at.text_input, "Search").set_value("zzzz-no-such-company").run()
     if check(at, "no-match search"):
         if not at.info:
             fail("a search with no matches should show an empty-state message")

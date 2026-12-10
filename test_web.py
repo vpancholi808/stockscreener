@@ -169,6 +169,88 @@ check("the disclaimer is present", "Not investment advice" in _html)
 check("no buy/sell verdict appears",
       "no buy, sell or hold" in _html.lower())
 
+# The Market Atlas strip is rendered at build time, not from the embedded
+# JSON, so it has to be in the document itself. Shipping it on one surface
+# and not the other is the mistake this project has already made twice.
+#
+# This fixture has four companies per sector, which is below the
+# eight-filer floor, so the correct output is NO strip — not a strip over
+# four companies labelled as a sector. The page must still build.
+check("a fixture under the filer floor draws no strip",
+      'class="atlas-strip"' not in _html)
+check("and the page is built anyway",
+      _html.rstrip().endswith("</html>") and "<tbody" in _html)
+
+_wide = Database("sqlite:///%s/wide.db" % tmp)
+_wide.init_schema()
+seed(_wide, n_per_sector=12, verbose=False)
+_whtml = _bs.build(_wide, "Wide")
+check("a fixture over the floor draws the strip",
+      'class="atlas-strip"' in _whtml)
+check("the strip draws one card per qualifying sector",
+      _whtml.count('class="ix"') >= 5, "%d cards" % _whtml.count('class="ix"'))
+check("every card carries an area sparkline",
+      _whtml.count('class="ix"') == _whtml.count("gl gl-area"),
+      "%d cards, %d sparklines" % (_whtml.count('class="ix"'),
+                                   _whtml.count("gl gl-area")))
+check("cards state the sample behind the median", "filers" in _whtml)
+check("the market summary is present and says it is not a recommendation",
+      'class="atlas-sum"' in _whtml and "no recommendation" in _whtml)
+check("the summary holds three or four statements",
+      3 <= _whtml.count('class="nw"') <= 4, "%d" % _whtml.count('class="nw"'))
+check("the strip never emits a NaN into the document",
+      ">nan<" not in _whtml.lower() and ",nan" not in _whtml.lower())
+_wide.close()
+
+# --- the right rail -------------------------------------------------------
+# Three panels, on this surface as well as in Streamlit. The tickers live
+# in localStorage, so the two list panels ship with an empty table and a
+# renderer; what has to be in the document is the frame, the empty state
+# and the store.
+check("the page is two columns with a rail",
+      'class="atlas-grid"' in _html and 'class="rail"' in _html)
+check("the Portfolio panel is rendered",
+      'data-list="portfolio"' in _html and 'data-rows="portfolio"' in _html)
+check("the Watchlist panel is rendered",
+      'data-list="watchlist"' in _html and 'data-rows="watchlist"' in _html)
+check("the Upcoming panel is rendered", 'data-list="upcoming"' in _html)
+# Markup only: the renderer in the page's script carries the row template
+# and the panel selectors too, so counting over the whole document counts
+# the JavaScript as well as the document it writes into.
+_markup = _html.split('<script id="data"')[0]
+check("both lists ship empty, with an empty state rather than a blank box",
+      _markup.count('class="rl-empty"') >= 2
+      and 'class="rtk"' not in _markup)
+check("each list has an add affordance", _markup.count("data-add=") == 2)
+check("the rail says the list is kept in this browser only",
+      "this browser only" in _html and "not visible to anyone else" in _html)
+check("the browser store is on the page and every call is wrapped",
+      "localStorage.getItem(RAIL_KEYS" in _html
+      and "localStorage.setItem(RAIL_KEYS" in _html
+      and _html.count("catch (e) { return") >= 2)
+check("a ticker outside the dataset cannot be stored",
+      "RAIL_KNOWN.has(t)" in _html)
+check("the rail never emits a NaN into the document",
+      ">nan<" not in _html.lower())
+
+# Upcoming is derived from each company's own filing history. This fixture
+# has none recorded past its window, so the correct output is an empty
+# panel that says what it is waiting on — not a sample row.
+check("Upcoming states what it is waiting on when a provider has nothing",
+      ('class="ev"' in _html) or ("Waiting on" in _html))
+check("and invents no dated row",
+      not _re.search(r"(Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)"
+                     r"\s+\d{1,2}\b", _html))
+
+# Dark is the default: the unqualified :root carries it, and light is
+# reached by asking. A page that defaults to light again would pass every
+# other check here.
+check("the page defaults to the dark palette",
+      _html.index(":root{--bg:%s" % _bs._tok.DARK["bg"])
+      < _html.index("prefers-color-scheme:light"))
+check("light is still reachable",
+      '[data-theme="light"]' in _html and "--bg:#ffffff" in _html)
+
 # A </script> inside the JSON would end the block early and break the page.
 check("closing tags inside the payload are escaped",
       "<\\/" in _html or "</" not in _m.group(1))
