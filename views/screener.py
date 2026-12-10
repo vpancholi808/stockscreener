@@ -4,6 +4,7 @@ Reached through streamlit_app.py, which declares the navigation.
 """
 from __future__ import annotations
 
+import html
 import sys
 from pathlib import Path
 
@@ -12,7 +13,110 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pandas as pd
 import streamlit as st
 
-from finmodel.web import ui
+from finmodel.web import glyphs as G, tokens as T, ui
+
+
+def _fb(v) -> str:
+    """Billions, or a dot when there is nothing to show."""
+    if v is None:
+        return "\u00b7"
+    return f"{v/1e9:,.0f}" if abs(v) >= 1e10 else f"{v/1e9:,.1f}"
+
+
+def _g(row: dict, key: str):
+    """None for NaN as well as for missing.
+
+    pandas turns an absent number into NaN, and a NaN reaching a glyph
+    draws a bar of width "nan" that silently renders as nothing — which
+    looks identical to a legitimately short bar.
+    """
+    v = row.get(key)
+    if v is None or (isinstance(v, float) and v != v):
+        return None
+    return v
+
+
+_TABLE_CSS = """
+.scrollwrap{max-height:70vh;overflow:auto;border-top:1px solid var(--line)}
+table.screener{width:100%;border-collapse:collapse;color:var(--ink);
+  font:13px/1.45 ui-sans-serif,-apple-system,"Segoe UI",Roboto,sans-serif}
+table.screener th{position:sticky;top:0;z-index:3;background:var(--bg);
+  font-size:9.5px;font-weight:600;letter-spacing:.085em;text-transform:uppercase;
+  color:var(--faint);padding:10px 11px 7px;border-bottom:1px solid var(--line);
+  white-space:nowrap;text-align:left}
+table.screener th.c{text-align:center}
+table.screener td{padding:0 11px;height:32px;border-bottom:1px solid var(--hair);
+  white-space:nowrap;vertical-align:middle}
+table.screener tbody tr:hover td{background:var(--hover)}
+table.screener tr.ghead td{padding:0;height:auto;background:var(--bg);
+  border-bottom:1px solid var(--line);position:sticky;top:31px;z-index:2}
+table.screener tr.ghead:hover td{background:var(--bg)}
+.gh{display:flex;align-items:center;gap:13px;padding:17px 11px 7px}
+.gname{font-size:11.5px;font-weight:650}
+.gmeta{font-size:10.5px;color:var(--faint);font-variant-numeric:tabular-nums}
+.gright{margin-left:auto}
+.gbarwrap{width:62px;height:3px;border-radius:2px;background:var(--hair);
+  overflow:hidden}
+.gbar{display:block;height:3px;background:var(--up);border-radius:2px;opacity:.8}
+table.screener .tk{font-weight:650;width:62px}
+table.screener .co>span{overflow:hidden;text-overflow:ellipsis;
+  white-space:nowrap;display:inline-block;max-width:170px;
+  vertical-align:middle}
+table.screener .sc b{font-weight:500;font-size:12px;margin-left:8px;
+  font-variant-numeric:tabular-nums;vertical-align:middle}
+table.screener .g{line-height:0}
+"""
+
+
+def _table_html(df: "pd.DataFrame") -> str:
+    """The screener as one grouped, glyph-rendered table."""
+    hist = ui.load_history_map()
+    rows = df.to_dict("records")
+
+    groups: dict = {}
+    for r in rows:
+        groups.setdefault(r.get("sector") or "Unclassified", []).append(r)
+
+    head = ("<tr><th>Ticker</th><th>Company</th><th class='c'>Health</th>"
+            "<th>Revenue 5y</th><th>Free cash flow 5y</th><th>Margins</th>"
+            "<th>ROIC</th><th>Leverage</th><th>Sector rank</th></tr>")
+
+    body = ""
+    for sec in sorted(groups, key=lambda k: -len(groups[k])):
+        rs = sorted(groups[sec], key=lambda r: (-(_g(r, "health_score") or 0),
+                                                -(_g(r, "revenue") or 0)))
+        npass = sum(1 for r in rs if r.get("passes_screen"))
+        roics = sorted(v for v in (_g(r, "roic") for r in rs) if v is not None)
+        med = f"{100*roics[len(roics)//2]:.1f}%" if roics else "\u00b7"
+        body += ("<tr class='ghead'><td colspan='9'><div class='gh'>"
+                 f"<span class='gname'>{html.escape(sec)}</span>"
+                 f"<span class='gmeta'>{len(rs)} companies</span>"
+                 "<span class='gbarwrap'><span class='gbar' style='width:"
+                 f"{100*npass/max(len(rs),1):.0f}%'></span></span>"
+                 f"<span class='gmeta'>{npass} pass</span>"
+                 f"<span class='gmeta gright'>median ROIC {med}</span>"
+                 "</div></td></tr>")
+        for r in rs:
+            h = hist.get(str(r.get("cik")), [])
+            fcfm = _g(r, "fcf_margin")
+            tick = html.escape(str(r.get("ticker") or ""))
+            name = html.escape((str(r.get("name") or "")).title()[:26])
+            body += (
+                f"<tr><td class='tk'>{tick}</td>"
+                f"<td class='co'>{G.monogram(tick)}<span>{name}</span></td>"
+                f"<td class='c'>{G.health(r.get('health_passed'), r.get('health_total'), T.band(_g(r, 'health_score')))}</td>"
+                f"<td class='sc'>{G.sparkline(h, 'revenue')}"
+                f"<b>{_fb(_g(r, 'revenue'))}</b></td>"
+                f"<td class='sc'>{G.sparkline(h, 'fcf')}</td>"
+                f"<td class='g'>{G.margin_bullet(_g(r, 'gross_margin'), _g(r, 'operating_margin'), fcfm, fcf_ok=None if fcfm is None else fcfm >= 0.05)}</td>"
+                f"<td class='g'>{G.threshold_bar(_g(r, 'roic'), 0, .45, .08)}</td>"
+                f"<td class='g'>{G.marker(_g(r, 'net_debt_to_ebitda'), -2, 5, 3)}</td>"
+                f"<td class='g'>{G.percentile(_g(r, 'sector_percentile'))}</td></tr>")
+
+    return (f"<style>{G.CSS}{_TABLE_CSS}</style>"
+            "<div class='scrollwrap'><table class='screener'>"
+            f"<thead>{head}</thead><tbody>{body}</tbody></table></div>")
+
 
 # Columns shown in the table, in order, with how to render each one.
 DISPLAY = [
@@ -196,19 +300,20 @@ with right:
         width="stretch",
     )
 
-st.dataframe(
-    table,
-    column_config=column_config(),
-    hide_index=True,
-    width="stretch",
-    height=min(640, 38 * len(table) + 40),
-)
+# Rendered as one HTML table rather than st.dataframe. A dataframe shows
+# numbers and nothing else: the sparklines, health segments, margin
+# bullets and threshold marks are SVG, and sector grouping with sticky
+# headers is not something a dataframe can express at all. glyphs.py is
+# server-side Python for exactly this reason - the static site and this
+# page draw the same marks from the same code, so they cannot drift the
+# way the two palettes once did.
+st.html(_table_html(df))
 
 st.caption(
-    "**Sector rank** is peer-relative: each company is ranked inside its own "
-    "sector, because a 30% gross margin is unremarkable for software and "
-    "exceptional for a distributor. Open any ticker on the **Company** page "
-    "for the research note and the full peer comparison."
+    "Grouped by sector, best first. **Colour marks exceptions only** - a "
+    "healthy row is black, so the eye catches the problems. Sparklines show "
+    "five-year direction. Dashed ticks are the scorecard thresholds. Open "
+    "any ticker on the **Company** page for the full statements."
 )
 
 ui.footer()

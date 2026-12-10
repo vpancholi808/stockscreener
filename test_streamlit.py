@@ -115,12 +115,40 @@ for path, label in PAGES:
         ok("%s renders" % label)
 
 print("\n[4] screener filters narrow the result set")
+
+
+def screener_rows(at):
+    """Count <tr> with a ticker cell in the rendered table.
+
+    The screener draws one HTML table rather than a dataframe, because
+    sparklines, health segments and sticky sector headers are not things
+    st.dataframe can express. Counting markup is therefore the only way
+    to see how many companies came back — and it has the side benefit of
+    failing if the glyphs stop rendering, which a dataframe row count
+    never could.
+    """
+    body = "".join(str(h.body) for h in at.get("html"))
+    return body.count("<td class='tk'>"), body
+
+
 at = run("views/screener.py")
 if check(at, "screener"):
-    total = len(at.dataframe[0].value)
+    total, body = screener_rows(at)
+    if total == 0:
+        fail("the screener table rendered no rows")
+    else:
+        ok("screener renders %d rows as markup" % total)
+    for marker, label in (("gl-health", "health segments"),
+                          ("gl-sp", "sparklines"),
+                          ("ghead", "sector group headers")):
+        if marker in body:
+            ok("%s present" % label)
+        else:
+            fail("%s missing from the rendered table" % label)
+
     at.toggle[0].set_value(True).run()
     if check(at, "passing-only toggle"):
-        passing = len(at.dataframe[0].value)
+        passing, _ = screener_rows(at)
         if passing >= total or passing == 0:
             fail("passing-only gave %d of %d" % (passing, total))
         else:
