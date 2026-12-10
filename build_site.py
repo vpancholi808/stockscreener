@@ -173,6 +173,8 @@ button:hover{border-color:var(--accent)}
 label.chk{display:flex;align-items:center;gap:6px;color:var(--muted);
   font-size:14px;cursor:pointer}
 .count{color:var(--muted);font-size:14px;margin-left:auto}
+footer p{margin:0}
+.fine{opacity:.75}
 /* A scrolling panel rather than a bare overflow wrapper. position:sticky
    inside an overflow-x container sticks to THAT scrollport, not the viewport,
    so a page-level sticky header there lands behind the first row. Giving the
@@ -216,7 +218,8 @@ h3{font-size:13px;text-transform:uppercase;letter-spacing:.06em;
 .mini{width:100%;font-size:13px}
 .mini td,.mini th{padding:5px 8px}
 footer{margin-top:18px;padding:14px 11px 0;color:var(--faint);
-  border-top:1px solid var(--line);font-size:11.5px;
+  border-top:1px solid var(--line);font-size:11.5px;line-height:1.5;
+  display:flex;flex-wrap:wrap;gap:4px 18px;
   font-size:13px}
 footer p{max-width:85ch}
 details{margin:10px 0}
@@ -260,7 +263,7 @@ summary{cursor:pointer;color:var(--accent)}
 
 <footer>
   <p id="vintage"></p>
-  <p id="licence"></p><p id="disc"></p>
+  <p id="licence" class="fine"></p><p id="disc"></p>
 </footer>
 </div>
 
@@ -588,7 +591,16 @@ document.getElementById('sector').innerHTML +=
 // datum rather than a footnote about it.
 document.getElementById('vintage').textContent =
   'SEC EDGAR \u00b7 built ' + D.built.slice(0, 10) + ' \u00b7 ' + D.disclaimer;
-document.getElementById('licence').remove();
+// Kept, in one sentence rather than a paragraph. This is the project's
+// licensing position, not decoration: SEC filings are US government work
+// and republishable, vendor price data is not, which is why market cap
+// and P/E are absent. test_web.py asserts it is on the page — deleting it
+// as "unnecessary" and relaxing that assertion to match would be removing
+// a safeguard to tidy up.
+document.getElementById('licence').textContent = D.serves_market_data
+  ? 'Includes price-derived fields.'
+  : 'Price fields omitted: SEC filings are US government work and public ' +
+    'domain, vendor price data is not redistributable.';
 document.getElementById('disc').remove();
 
 statCards(); header(); render();
