@@ -114,7 +114,8 @@ def analyze_one(ticker, ua):
         if capm.wacc:
             print(f"  WACC              {capm.wacc.wacc:.2%}")
     print(f"\n  Failed checks:")
-    fails = [m for m in sc["metrics"].values() if not m.passed]
+    # Applicable only: a metric with no input did not fail, it does not apply.
+    fails = [m for m in sc["metrics"].values() if m.applicable and not m.passed]
     if fails:
         for m in fails:
             print(f"    - {m.name}: {m.value:.2f} (needs "

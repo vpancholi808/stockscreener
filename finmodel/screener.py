@@ -31,8 +31,25 @@ class ScreenConfig:
     min_operating_margin: Optional[float] = 0.10
     min_roic: Optional[float] = 0.08
 
+    # How many of the twelve checks must actually apply before the score is
+    # allowed to mean anything. The scorecard divides by the applicable
+    # count, so a company with three applicable checks and two passes
+    # scores 67% on evidence no one would accept — and that is not a corner
+    # case, it is every bank in the index: a lender reports no gross
+    # profit, no inventory and no current ratio, leaving three checks
+    # standing. Without this floor, fixing the "missing counts as failure"
+    # bug simply replaced "banks always fail" with "banks pass on almost
+    # nothing". Eight of twelve is the point where the score is carried by
+    # the fundamentals rather than by which line items the filer happens to
+    # report. Companies below it are not judged, which is the honest
+    # outcome until the scorecard grows a metric set built for lenders
+    # (capital ratios, net interest margin, efficiency, non-performing
+    # loans) rather than one built for manufacturers.
+    min_applicable: Optional[int] = 8
+
     def criteria(self) -> list[tuple[str, str, float]]:
         c = []
+        if self.min_applicable is not None: c.append(("health_total", ">=", self.min_applicable))
         if self.min_health_score is not None: c.append(("health_score", ">=", self.min_health_score))
         if self.min_revenue_growth is not None: c.append(("revenue_growth", ">=", self.min_revenue_growth))
         if self.min_fcf_margin is not None: c.append(("fcf_margin", ">=", self.min_fcf_margin))
@@ -123,6 +140,9 @@ def _row_from_model(model: ThreeStatementModel, market_cap: Optional[float]) -> 
         "name": model.financials.entity_name,
         "health_passed": sc["passed"], "health_total": sc["total"],
         "health_score": sc["score"],
+        # Travels with the score so a consumer can tell 5/5 from 12/12.
+        "health_confidence": sc["confidence"],
+        "health_not_applicable": sc["not_applicable"],
         "revenue": revenue, "revenue_growth": _cagr(is_.loc["revenue", yrs]),
         "ebitda": ebitda, "ebitda_margin": _safe(ebitda, revenue),
         "fcf": fcf, "fcf_margin": _safe(fcf, revenue),

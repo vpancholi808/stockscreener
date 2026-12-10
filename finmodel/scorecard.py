@@ -74,13 +74,35 @@ class Metric:
     threshold: float
     passed: bool
     higher_is_better: bool
+    applicable: bool = True      # False when the input is absent or undefined
+
+    @property
+    def verdict(self) -> str:
+        return "PASS" if self.applicable and self.passed else (
+            "N/A" if not self.applicable else "FAIL")
 
 
 def _grade(name, value, threshold, higher_is_better) -> Metric:
+    """Grade one metric. A missing input is N/A, NOT a failure.
+
+    Treating NaN as False is the obvious shortcut and it is wrong, because
+    the two are different claims: "this company's gross margin is below
+    30%" versus "gross margin is not a concept on this balance sheet". A
+    bank reports neither gross profit nor inventory nor a current ratio,
+    so the shortcut handed JPMorgan seven automatic failures and a score
+    of 2/12 — a reading that says nearly insolvent about one of the
+    largest banks in the world. McDonald's and VeriSign were marked down
+    the same way for carrying negative book equity after buybacks, which
+    makes ROE undefined rather than catastrophic.
+
+    `_return_on` already returns NaN on a non-positive capital base for
+    exactly this reason; this is the other half of that fix, without which
+    the NaN simply became a FAIL one line later.
+    """
     if pd.isna(value):
-        passed = False
-    else:
-        passed = value >= threshold if higher_is_better else value <= threshold
+        return Metric(name, value, threshold, False, higher_is_better,
+                      applicable=False)
+    passed = value >= threshold if higher_is_better else value <= threshold
     return Metric(name, value, threshold, bool(passed), higher_is_better)
 
 
@@ -133,12 +155,30 @@ def compute_scorecard(fin: Financials, cfg: ScorecardConfig | None = None,
     if cfg.require_positive_fcf:
         metrics.append(_grade("positive_fcf", fcf, 0.0, True))
 
-    passed = sum(m.passed for m in metrics)
-    total = len(metrics)
+    # Score over the APPLICABLE metrics only. The denominator shrinks with
+    # the numerator, so a bank judged on the five checks that mean anything
+    # for a bank is comparable to a manufacturer judged on twelve — both
+    # are "share of applicable checks passed". Keeping the denominator at
+    # 12 instead would mean a company can never score well simply because
+    # its industry does not report a line item.
+    scoreable = [m for m in metrics if m.applicable]
+    passed = sum(m.passed for m in scoreable)
+    total = len(scoreable)
+
+    # A ratio over very few checks is not evidence. Five of five says much
+    # less than twelve of twelve, and nothing downstream can tell them
+    # apart from the score alone, so the count travels with it and the
+    # thin cases are flagged rather than silently awarded a perfect score.
+    confidence = ("high" if total >= 10 else
+                  "medium" if total >= 6 else "low")
+
     return {
         "ticker": fin.ticker,
         "fiscal_year": y,
         "metrics": {m.name: m for m in metrics},
+        "applicable": total,
+        "not_applicable": len(metrics) - total,
+        "confidence": confidence,
         "raw": {
             "revenue": revenue, "ebitda": ebitda, "ebit": ebit,
             "net_income": net_income, "fcf": fcf, "operating_cash_flow": ocf,
@@ -158,6 +198,6 @@ def scorecard_to_frame(result: dict) -> pd.DataFrame:
             "value": round(m.value, 4) if pd.notna(m.value) else None,
             "threshold": m.threshold,
             "rule": ("≥" if m.higher_is_better else "≤"),
-            "pass": "PASS" if m.passed else "FAIL",
+            "pass": m.verdict,
         })
     return pd.DataFrame(rows)

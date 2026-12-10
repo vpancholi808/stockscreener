@@ -603,6 +603,35 @@ number that reads as catastrophe.
   profitable company with negative equity was being marked as *failing* a
   profitability test. Missing now counts as n/a and is excluded from the
   score, which is the existing rule for absent data.
+- **Only half of that fix originally landed, and the other half took a
+  year to notice.** `_return_on` returned NaN correctly, and then `_grade`
+  turned the NaN straight into `passed = False` one line later while
+  `total` stayed hard-coded at `len(metrics)`. So the documented fix was
+  not in force for any company with an absent line item — 330 of 497 on
+  the real index. The damage was worst where an entire industry does not
+  report a concept: a lender has no gross profit, no inventory and no
+  current ratio, so Bank of America scored 1/12 (8%), Wells Fargo 1/12,
+  JPMorgan 2/12 — a reading that says *nearly insolvent* about the largest
+  banks in the country. Financials converted 20 of 76 and Real Estate 4 of
+  30, which looked like a finding about those sectors and was entirely an
+  artifact. `_grade` now sets `applicable=False` on an absent input, and
+  the score divides by the applicable count.
+- **Fixing it alone replaces one wrong answer with another.** The score
+  divides by the applicable count, so a bank with three applicable checks
+  and two passes scores 67% and clears the 60% screen on no evidence at
+  all — after the fix, Financials went from 20 of 76 to 67 of 76, which is
+  not a better answer, just a differently wrong one. `ScreenConfig
+  .min_applicable` (default 8) is the floor: below it a company is not
+  judged, which is the honest outcome until the scorecard grows a metric
+  set built for lenders — capital ratios, net interest margin, efficiency
+  ratio, non-performing loans — rather than one built for manufacturers.
+  `compute_scorecard` also returns `confidence` (high >= 10 applicable,
+  medium >= 6, low below), because 5/5 and 12/12 are both 100% and nothing
+  downstream can otherwise tell them apart.
+- **A genuine miss must still FAIL.** `test_scorecard_na.py` asserts both
+  directions, because the obvious over-correction — treating anything
+  unflattering as not-applicable — would make every company look healthy
+  and is a far worse failure than the one being fixed.
 - **A small but positive equity base is left alone.** Colgate's $54M equity
   gives a real 3,948% ROE. It is genuine, and `portfolio_builder.METRIC_BOUNDS`
   already excludes readings like it from weighted averages. Clipping at
