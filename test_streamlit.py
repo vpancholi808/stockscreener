@@ -254,13 +254,17 @@ def priced_metrics_visible() -> bool:
     at = run("views/company.py")
     if not check(at, "company page"):
         return False
-    found = set()
-    for frame in at.dataframe:
-        cols = getattr(frame.value, "columns", [])
-        if "Metric" in cols:
-            found |= {str(m).lower() for m in frame.value["Metric"]}
-    return any(k in m for m in found
-               for k in ("p/e", "ev/", "yield", "p/b", "p/s", "peg"))
+    # The peer comparison is markup now, not a dataframe: a deviation bar
+    # is SVG and st.dataframe cannot draw one. The gate is what matters
+    # here, not the widget, so look for the metric labels wherever they
+    # are — both surfaces, so this keeps working if either changes.
+    found = " ".join(
+        [str(e.body) for e in at.get("markdown")]
+        + [str(getattr(f.value, "columns", "")) + " "
+           + " ".join(str(x) for x in getattr(f.value, "get", lambda *_: [])("Metric", []))
+           for f in at.dataframe]
+    ).lower()
+    return any(k in found for k in ("p/e", "ev/", "yield", "p/b", "p/s", "peg"))
 
 
 import finmodel.web.ui as _ui  # noqa: E402

@@ -578,6 +578,34 @@ function heroChart(hist, w=760, h=170, pad=22){
     +'stroke-width="1.8" stroke-linejoin="round"/>'+dots+labs+'</svg>';
 }
 
+function deviation(v, b, w=120, lowerIsBetter=false){
+  if (v==null || !b || b.median==null) return '<span class="gl-na">\u00b7</span>';
+  const half=w/2;
+  // The IQR sets the scale. A percentile answers "where in the queue" and
+  // nothing else — the 30th looks the same a hair under the median as at
+  // half of it. This shows the SIZE of the gap and its direction.
+  let span = (b.p25!=null && b.p75!=null && b.p75>b.p25) ? (b.p75-b.p25) : 0;
+  if (!span) span = Math.abs(b.median) || 1;
+  const frac=(v-b.median)/span, capped=Math.max(-2,Math.min(2,frac));
+  const x=half+capped/2*half;
+  const good = lowerIsBetter ? v<=b.median : v>=b.median;
+  return '<svg class="gl gl-dev '+(good?'':'gl-down')+'" width="'+w+'" height="13" viewBox="0 0 '+w+' 13">'
+    +'<line x1="0" y1="6.5" x2="'+w+'" y2="6.5" class="gl-track"/>'
+    +'<rect x="'+Math.min(half,x).toFixed(1)+'" y="4" width="'+Math.abs(x-half).toFixed(1)
+    +'" height="5" rx="1" fill="currentColor"/>'
+    +'<line x1="'+half.toFixed(1)+'" y1="1" x2="'+half.toFixed(1)+'" y2="12" class="gl-median"/>'
+    +(Math.abs(frac)<=2?'':'<circle cx="'+x.toFixed(1)+'" cy="6.5" r="2.4" fill="currentColor"/>')
+    +'</svg>';
+}
+function coverage(b){
+  // Both numbers were already in sector_benchmarks and neither was shown.
+  // A median over 68 of 75 peers and one over 12 of 75 are different
+  // grades of evidence.
+  if (!b || !b.n_companies) return '';
+  return (b.count && b.count < b.n_companies)
+    ? b.count + ' of ' + b.n_companies + ' peers'
+    : b.n_companies + ' peers';
+}
 function spread(v, b, w=140){
   if (v==null || !b || b.p25==null || b.p75==null) return '<span class="gl-na">·</span>';
   let lo=Math.min(b.p25,v), hi=Math.max(b.p75,v), rng=(hi-lo)||1;
@@ -672,12 +700,15 @@ function detail(cik) {
       + cmps.map(([k,label,kind]) => {
           const f = kind==='pct' ? fmt.pct : fmt.x;
           return '<tr><td>'+label+'</td><td class="r">'+f(r[k])+'</td>'
-            + '<td class="g">'+spread(r[k], bench[k])+'</td>'
+            + '<td class="g">'+deviation(r[k], bench[k], 120, k==='net_debt_to_ebitda')+'</td>'
             + '<td class="dim">median '+f(bench[k].median)
-            + ' · '+(bench[k].count ?? '—')+' peers</td></tr>';
+            + ' · '+coverage(bench[k])+'</td></tr>';
         }).join('') + '</table>';
   }
 
+  if (cmps.length) html += '<p class="dim">Bars are centred on the sector '
+    + 'median; one interquartile range is a quarter of the track. '
+    + '<b>Descriptive colours: neither a signal nor a recommendation.</b></p>';
   html += '<p class="dim pad">This page reports what the filed figures show. ' +
     'It contains no buy, sell or hold recommendation, and none should be inferred.</p>';
   document.getElementById('dbody').innerHTML = html;

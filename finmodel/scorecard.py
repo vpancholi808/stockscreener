@@ -104,6 +104,18 @@ def display_checks(cfg: "ScorecardConfig | None" = None) -> list[tuple]:
     ]
 
 
+def lower_is_better() -> frozenset:
+    """Metrics where a smaller reading is the good outcome.
+
+    Derived from display_checks' comparators rather than restated as a
+    second list, so adding a check cannot leave a display rendering its
+    direction backwards. valuation.LOWER_IS_CHEAPER covers the multiples;
+    this covers the fundamentals.
+    """
+    return frozenset(k for k, _l, cmp_, _t, _kind in display_checks()
+                     if cmp_ == "le")
+
+
 def _grade(name, value, threshold, higher_is_better) -> Metric:
     """Grade one metric. A missing input is N/A, NOT a failure.
 

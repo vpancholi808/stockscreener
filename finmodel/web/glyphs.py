@@ -186,6 +186,61 @@ def percentile(p, w=42) -> str:
             f'<circle cx="{x:.1f}" cy="5.5" r="2.8" fill="currentColor"/></svg>')
 
 
+def deviation(v, median, p25=None, p75=None, w=120, lower_is_better=False) -> str:
+    """Distance from the sector median, signed, centred on the median.
+
+    Replaces a percentile dot for the question "is this company cheap or
+    expensive relative to its peers". A percentile answers *where in the
+    queue* and nothing else: the 20th percentile looks the same whether
+    the company is a hair below the median or half of it. This shows the
+    SIZE of the gap and its direction, which is what someone comparing
+    peers is actually asking.
+
+    Scaled so the interquartile range fills half the track. A company
+    outside it runs to the end and is capped with a caret, because the
+    alternative — rescaling the track to the outlier — would squash every
+    normal company into an indistinguishable cluster at the centre.
+    """
+    if v is None or median is None:
+        return NA
+    half = w / 2.0
+    # The IQR sets the scale. Falling back to the median's own magnitude
+    # keeps a sane track when a sector has too few values for quartiles.
+    span = None
+    if p25 is not None and p75 is not None and p75 > p25:
+        span = (p75 - p25)
+    if not span:
+        span = abs(median) or 1.0
+    frac = (v - median) / span          # 1.0 == one IQR from the median
+    capped = max(-2.0, min(2.0, frac))
+    x = half + capped / 2.0 * half      # one IQR = a quarter of the track
+    good = (v <= median) if lower_is_better else (v >= median)
+    cls = "" if good else "gl-down"
+    bar = (f'<rect x="{min(half, x):.1f}" y="4" '
+           f'width="{abs(x - half):.1f}" height="5" rx="1" fill="currentColor"/>')
+    cap = ("" if abs(frac) <= 2.0 else
+           f'<circle cx="{x:.1f}" cy="6.5" r="2.4" fill="currentColor"/>')
+    return (f'<svg class="gl gl-dev {cls}" width="{w}" height="13" '
+            f'viewBox="0 0 {w} 13" aria-hidden="true">'
+            f'<line x1="0" y1="6.5" x2="{w}" y2="6.5" class="gl-track"/>{bar}'
+            f'<line x1="{half:.1f}" y1="1" x2="{half:.1f}" y2="12" '
+            f'class="gl-median"/>{cap}</svg>')
+
+
+def coverage(count, n_companies) -> str:
+    """"68 of 75 peers" — the sample behind a median, and the gap.
+
+    A median over 68 of 75 and one over 12 of 75 are different grades of
+    evidence, and nothing on the page could previously tell them apart.
+    Both numbers are already in sector_benchmarks and neither was shown.
+    """
+    if not n_companies:
+        return ""
+    if count and count < n_companies:
+        return f"{count} of {n_companies} peers"
+    return f"{n_companies} peers"
+
+
 def spread(v, p25, p50, p75, w=150) -> str:
     """Company against its sector: p25-p75 as a band, median as a tick."""
     if v is None or p25 is None or p75 is None:
@@ -294,6 +349,7 @@ CSS = """
 .gl-health i{width:3.5px;height:10px;border-radius:.5px;background:currentColor}
 .gl-health i.on{opacity:.85}
 .gl-health i.off{opacity:.14}
+.gl-median{stroke:currentColor;opacity:.45;stroke-width:1}
 .gl-hero{color:var(--ink);display:block}
 .gl-ax{font-size:9.5px;fill:var(--faint);letter-spacing:.06em}
 .gl-mono{display:inline-flex;align-items:center;justify-content:center;

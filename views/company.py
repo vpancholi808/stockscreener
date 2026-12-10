@@ -20,6 +20,17 @@ SEVERITY_ICON = {
 
 
 
+_PEER_CSS = """
+table.peers{width:100%;border-collapse:collapse;color:var(--ink);
+  font-variant-numeric:tabular-nums}
+table.peers td{padding:0 10px;height:33px;border-bottom:1px solid var(--hair);
+  white-space:nowrap;vertical-align:middle;font-size:13px}
+table.peers .m{color:var(--mute)}
+table.peers .r{text-align:right;width:84px;font-weight:550}
+table.peers .g{line-height:0;width:132px}
+table.peers .dim{color:var(--faint);font-size:11px}
+"""
+
 _PAGE_CSS = """
 .cohead{display:flex;align-items:center;gap:10px;padding-bottom:12px;
   border-bottom:1px solid var(--line);margin-bottom:16px;flex-wrap:wrap}
@@ -283,25 +294,44 @@ with tab_peers:
                 "Standing": c.get("verdict"),
                 "Peers": c.get("peers"),
             })
-        st.dataframe(
-            pd.DataFrame(rows),
-            hide_index=True,
-            width="stretch",
-            column_config={
-                "Percentile": st.column_config.ProgressColumn(
-                    "Percentile", min_value=0.0, max_value=1.0,
-                    format="percent",
-                    help="Direction-adjusted: higher is always better, "
-                         "including for metrics where a lower raw reading is "
-                         "the good outcome."),
-                "Peers": st.column_config.NumberColumn("Peers", format="%d"),
-            },
-            height=min(620, 38 * len(rows) + 40),
+        # The same deviation bars as the static company page, from the
+        # same glyphs module. A percentile answers "where in the queue"
+        # and nothing else — the 30th looks identical a hair under the
+        # median as at half of it — so the bar shows the SIZE of the gap
+        # and its direction instead.
+        bm = {b["metric"]: b for b in (ui.load_benchmarks(sector) or [])}
+        body = ""
+        for c in comparisons:
+            key = c.get("metric")
+            b = bm.get(key) or {}
+            val, med = c.get("value"), c.get("sector_median")
+            f = ui.fmt_pct if c.get("is_percent") else ui.fmt_num
+            # `direction` is the comparison's own flag: 1 when a higher
+            # reading is the better outcome, -1 when lower is. Using it
+            # rather than a list of metric names here means leverage and
+            # the valuation multiples are both handled by whatever
+            # sectors.compare_to_sector already decided, instead of a
+            # second copy of that knowledge drifting out of step.
+            lower = c.get("direction") == -1
+            body += (
+                f'<tr><td class="m">{c.get("label") or key}</td>'
+                f'<td class="r">{f(val)}</td>'
+                f'<td class="g">{G.deviation(val, med, b.get("p25"), b.get("p75"), lower_is_better=lower)}</td>'
+                f'<td class="dim">median {f(med)} · '
+                f'{G.coverage(c.get("peers") or b.get("count"), b.get("n_companies"))}'
+                f'</td></tr>')
+        st.markdown(
+            f"<style>{G.CSS}{_PEER_CSS}</style>"
+            f'<table class="peers"><tbody>{body}</tbody></table>',
+            unsafe_allow_html=True)
+        st.caption(
+            "Bars are centred on the sector median; one interquartile range "
+            "is a quarter of the track, and a company beyond two is capped "
+            "with a dot rather than rescaling the axis and flattening "
+            "everyone else. **Descriptive colours: neither a signal nor a "
+            "recommendation.**"
         )
 
-# --------------------------------------------------------------------------
-# research note
-# --------------------------------------------------------------------------
 with tab_research:
     research = ui.load_research(ticker)
     if not research:
