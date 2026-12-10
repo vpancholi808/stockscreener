@@ -70,7 +70,14 @@ table.screener .g{line-height:0}
 
 def _table_html(df: "pd.DataFrame") -> str:
     """The screener as one grouped, glyph-rendered table."""
-    hist = ui.load_history_map()
+    # Sparklines are decoration. Letting them fail the whole page was the
+    # worse of the two bugs here: a history query that raised took down a
+    # screener whose numbers were all present and correct. The table now
+    # renders without them if the history is unavailable for any reason.
+    try:
+        hist = ui.load_history_map()
+    except Exception:
+        hist = {}
     rows = df.to_dict("records")
 
     groups: dict = {}

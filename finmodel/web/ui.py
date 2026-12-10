@@ -129,21 +129,16 @@ def load_tickers() -> list[str]:
 
 @st.cache_data(ttl=CACHE_TTL, show_spinner=False)
 def load_history_map() -> dict:
-    """Five-year history for every company, keyed by cik.
+    """Filed history for every company, keyed by cik.
 
-    One query for the whole table rather than one per row: the screener
-    draws a sparkline on every visible row, and Streamlit re-runs the
-    entire script on every widget interaction, so a per-row query would
-    be several hundred round trips per keystroke in the search box.
+    Delegates to Database.history_map rather than running SQL here. The
+    first version called conn.execute() directly, which SQLite tolerates
+    and psycopg2 does not — a connection there has no execute(), only
+    cursors — so it worked locally, passed the test suite, and raised
+    AttributeError in the deployed app. Every other loader in this module
+    goes through a Database method; this one now does too.
     """
-    out: dict = {}
-    with get_db().connect() as conn:
-        for r in conn.execute(
-                "SELECT cik, fiscal_year, revenue, fcf FROM financial_history "
-                "ORDER BY cik, fiscal_year"):
-            out.setdefault(str(r[0]), []).append(
-                {"fiscal_year": r[1], "revenue": r[2], "fcf": r[3]})
-    return out
+    return get_db().history_map()
 
 
 @st.cache_data(ttl=CACHE_TTL, show_spinner=False)

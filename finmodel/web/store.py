@@ -381,6 +381,23 @@ class Database:
             "LIMIT %s" % self.ph, (limit,))
         return self._rows_to_dicts(cur)
 
+    def history_map(self) -> dict:
+        """Filed history for every company, keyed by cik as a string.
+
+        One query for the whole table. The screener draws a sparkline per
+        row and Streamlit re-runs the script on every widget interaction,
+        so a per-row query would be several hundred round trips for one
+        keystroke in the search box.
+        """
+        conn = self.connect()
+        cur = conn.cursor()
+        cur.execute("SELECT cik, fiscal_year, revenue, fcf "
+                    "FROM financial_history ORDER BY cik, fiscal_year")
+        out: dict = {}
+        for row in self._rows_to_dicts(cur):
+            out.setdefault(str(row["cik"]), []).append(row)
+        return out
+
     def compute_sector_percentiles(self):
         """Rank each company inside its own sector, not against the market.
 
