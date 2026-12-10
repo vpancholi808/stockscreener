@@ -307,7 +307,7 @@ with right:
 # server-side Python for exactly this reason - the static site and this
 # page draw the same marks from the same code, so they cannot drift the
 # way the two palettes once did.
-st.html(_table_html(df))
+st.markdown(_table_html(df), unsafe_allow_html=True)
 
 st.caption(
     "Grouped by sector, best first. **Colour marks exceptions only** - a "

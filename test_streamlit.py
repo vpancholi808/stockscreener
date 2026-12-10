@@ -127,7 +127,7 @@ def screener_rows(at):
     failing if the glyphs stop rendering, which a dataframe row count
     never could.
     """
-    body = "".join(str(h.body) for h in at.get("html"))
+    body = "".join(str(e.body) for e in at.get("markdown"))
     return body.count("<td class='tk'>"), body
 
 
@@ -138,6 +138,13 @@ if check(at, "screener"):
         fail("the screener table rendered no rows")
     else:
         ok("screener renders %d rows as markup" % total)
+    # CAVEAT, and it matters: AppTest inspects the string the app HANDS to
+    # Streamlit, not what a browser ends up showing. These checks passed
+    # while the page rendered no sparklines at all, because st.html
+    # sanitises <svg> out — the markup was generated correctly and then
+    # discarded downstream, which is invisible from here. st.markdown with
+    # unsafe_allow_html keeps SVG, and the only way to know that is to load
+    # the running app in a real browser and count the nodes.
     for marker, label in (("gl-health", "health segments"),
                           ("gl-sp", "sparklines"),
                           ("ghead", "sector group headers")):
@@ -153,6 +160,16 @@ if check(at, "screener"):
             fail("passing-only gave %d of %d" % (passing, total))
         else:
             ok("passing-only: %d of %d" % (passing, total))
+
+# The renderer must stay st.markdown(unsafe_allow_html=True). st.html
+# looks like the more correct call and silently strips every <svg> on the
+# page, leaving the table standing with its glyphs gone.
+_src = (ROOT / "views" / "screener.py").read_text()
+if "unsafe_allow_html=True" in _src and "st.html(_table_html" not in _src:
+    ok("the screener renders through st.markdown, which keeps SVG")
+else:
+    fail("screener must use st.markdown(unsafe_allow_html=True); "
+         "st.html sanitises <svg> and the glyphs vanish")
 
 at = run("views/screener.py")
 if check(at, "screener"):
