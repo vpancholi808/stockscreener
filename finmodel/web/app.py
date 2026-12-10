@@ -14,12 +14,15 @@ import streamlit as st
 
 ROOT = Path(__file__).resolve().parents[2]
 
+# views/methodology.py still exists and still runs; it is simply not in the
+# navigation. Deleting it would throw away the thresholds and formula
+# reference, which is the thing to point at when someone asks how a score
+# was reached — re-add the tuple below to put it back.
 PAGES = [
     ("views/screener.py", "Screener", "📊", "screener", True),
     ("views/company.py", "Company", "🏢", "company", False),
     ("views/portfolio.py", "Portfolio", "📁", "portfolio", False),
     ("views/frontier.py", "Portfolio builder", "📈", "frontier", False),
-    ("views/methodology.py", "Methodology", "📐", "methodology", False),
 ]
 
 

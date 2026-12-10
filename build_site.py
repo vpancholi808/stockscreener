@@ -49,10 +49,8 @@ COLUMNS = [
     ("sector_percentile", "Sector rank", "pctl"),
 ]
 
-DISCLAIMER = (
-    "Computed from public SEC filings for informational purposes only. "
-    "Not investment advice. Figures are as last filed and may be out of date; "
-    "verify against primary sources before acting.")
+DISCLAIMER = ("Annual SEC filing data, as last filed. "
+              "Not investment advice.")
 
 
 def collect(db) -> dict:
@@ -217,7 +215,8 @@ h3{font-size:13px;text-transform:uppercase;letter-spacing:.06em;
   color:var(--faint);margin:22px 0 8px}
 .mini{width:100%;font-size:13px}
 .mini td,.mini th{padding:5px 8px}
-footer{margin-top:16px;padding:18px 22px 22px;color:var(--muted);
+footer{margin-top:18px;padding:14px 11px 0;color:var(--faint);
+  border-top:1px solid var(--line);font-size:11.5px;
   font-size:13px}
 footer p{max-width:85ch}
 details{margin:10px 0}
@@ -235,11 +234,7 @@ summary{cursor:pointer;color:var(--accent)}
 <div class="wrap">
 <header>
   <h1>__TITLE__</h1>
-  <p class="sub">Financial health, forensic accounting checks and
-  peer-relative ranking, computed from SEC filings. No estimates, no price
-  targets, no buy or sell verdicts.</p>
-  <p class="nav"><a href="./frontier.html">Efficient frontier &amp; capital
-  allocation line &rarr;</a></p>
+  <p class="nav"><a href="./frontier.html">Efficient frontier &rarr;</a></p>
   <div class="stats" id="stats"></div>
 </header>
 
@@ -265,32 +260,7 @@ summary{cursor:pointer;color:var(--accent)}
 
 <footer>
   <p id="vintage"></p>
-  <p id="licence"></p>
-  <details>
-    <summary>Methodology and limitations</summary>
-    <p><b>Sector rank</b> is peer-relative, computed in two steps: percentile
-    rank within sector on six metrics, then a rank of that composite. A mean
-    of percentiles is not itself a percentile — it compresses toward 0.5 and
-    never reaches 1 — so the second step is what makes the number mean what
-    the label says.</p>
-    <p><b>Sector benchmarks use the median, never the mean.</b> Valuation
-    multiples are right-skewed; one company at 400x drags a mean far above
-    anything a typical constituent trades at.</p>
-    <p><b>Not every metric applies to every sector.</b> Banks, insurers and
-    property trusts report no cost of revenue, so they have no gross margin.
-    Altman Z was estimated on manufacturers. A missing value is excluded from
-    the health score rather than counted as a failure — a company is never
-    marked down for not reporting something its accounting framework does not
-    contain.</p>
-    <p><b>Annual data only.</b> Every figure is as of the last filed 10-K and
-    can be up to twelve months old. For a company mid-cycle the gap to current
-    trading can be large.</p>
-    <p><b>There are no recommendations, by design.</b> A public site telling
-    people whether to invest is giving investment advice, a regulated activity
-    in most jurisdictions, and a verdict built on data this stale would be
-    confidently wrong often enough to cause real losses.</p>
-  </details>
-  <p id="disc"></p>
+  <p id="licence"></p><p id="disc"></p>
 </footer>
 </div>
 
@@ -613,15 +583,13 @@ document.getElementById('sector').innerHTML +=
 ['q','sector','passing','minhealth'].forEach(id =>
   document.getElementById(id).addEventListener('input', render));
 
+// One line. The build date stays because the figures are annual 10-K and
+// can be a year behind trading, so "when was this true" is part of the
+// datum rather than a footnote about it.
 document.getElementById('vintage').textContent =
-  'Built ' + D.built.replace('T', ' ').replace('+00:00', ' UTC') +
-  ' from SEC EDGAR filings.';
-document.getElementById('licence').textContent = D.serves_market_data
-  ? 'Includes price-derived fields.'
-  : 'Price-derived fields (market cap, P/E, EV/EBITDA, yields, beta) are ' +
-    'omitted. SEC filing data is US government work and in the public ' +
-    'domain; scraped price data generally is not redistributable.';
-document.getElementById('disc').textContent = D.disclaimer;
+  'SEC EDGAR \u00b7 built ' + D.built.slice(0, 10) + ' \u00b7 ' + D.disclaimer;
+document.getElementById('licence').remove();
+document.getElementById('disc').remove();
 
 statCards(); header(); render();
 </script>
