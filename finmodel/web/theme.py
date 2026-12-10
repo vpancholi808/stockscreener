@@ -152,16 +152,24 @@ def inject() -> None:
     the other theme's text over it. The first version did exactly that and
     rendered dark text on a dark ground.
 
-    Flip `base` to "dark" in config.toml and both halves move together.
+    `base` is "dark" in config.toml, because dark is this project's default
+    (tokens.DEFAULT_DARK) and Streamlit cannot read that constant. The
+    fallback below follows the constant rather than Streamlit's own
+    default, so a deployment whose config file is missing still lands on
+    the intended theme instead of painting light chrome under a dark
+    palette. test_atlas.py asserts the two agree.
+
+    Flip `base` in config.toml and both halves move together.
 
     Call once, from the entry point, after `st.set_page_config` and before
     navigation runs. Calling it per view would re-inject the same block on
     every rerun of every page for no benefit.
     """
+    default = "dark" if tokens.DEFAULT_DARK else "light"
     try:
-        base = str(st.get_option("theme.base") or "light").strip().lower()
+        base = str(st.get_option("theme.base") or default).strip().lower()
     except Exception:
-        base = "light"
+        base = default
     st.markdown(
         CSS.replace("__PALETTE__", _vars(base == "dark"))
            .replace("__GLYPHS__", glyphs.CSS),

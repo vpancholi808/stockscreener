@@ -169,6 +169,48 @@ check("the disclaimer is present", "Not investment advice" in _html)
 check("no buy/sell verdict appears",
       "no buy, sell or hold" in _html.lower())
 
+# The Market Atlas strip is rendered at build time, not from the embedded
+# JSON, so it has to be in the document itself. Shipping it on one surface
+# and not the other is the mistake this project has already made twice.
+#
+# This fixture has four companies per sector, which is below the
+# eight-filer floor, so the correct output is NO strip — not a strip over
+# four companies labelled as a sector. The page must still build.
+check("a fixture under the filer floor draws no strip",
+      'class="atlas-strip"' not in _html)
+check("and the page is built anyway",
+      _html.rstrip().endswith("</html>") and "<tbody" in _html)
+
+_wide = Database("sqlite:///%s/wide.db" % tmp)
+_wide.init_schema()
+seed(_wide, n_per_sector=12, verbose=False)
+_whtml = _bs.build(_wide, "Wide")
+check("a fixture over the floor draws the strip",
+      'class="atlas-strip"' in _whtml)
+check("the strip draws one card per qualifying sector",
+      _whtml.count('class="ix"') >= 5, "%d cards" % _whtml.count('class="ix"'))
+check("every card carries an area sparkline",
+      _whtml.count('class="ix"') == _whtml.count("gl gl-area"),
+      "%d cards, %d sparklines" % (_whtml.count('class="ix"'),
+                                   _whtml.count("gl gl-area")))
+check("cards state the sample behind the median", "filers" in _whtml)
+check("the market summary is present and says it is not a recommendation",
+      'class="atlas-sum"' in _whtml and "no recommendation" in _whtml)
+check("the summary holds three or four statements",
+      3 <= _whtml.count('class="nw"') <= 4, "%d" % _whtml.count('class="nw"'))
+check("the strip never emits a NaN into the document",
+      ">nan<" not in _whtml.lower() and ",nan" not in _whtml.lower())
+_wide.close()
+
+# Dark is the default: the unqualified :root carries it, and light is
+# reached by asking. A page that defaults to light again would pass every
+# other check here.
+check("the page defaults to the dark palette",
+      _html.index(":root{--bg:%s" % _bs._tok.DARK["bg"])
+      < _html.index("prefers-color-scheme:light"))
+check("light is still reachable",
+      '[data-theme="light"]' in _html and "--bg:#ffffff" in _html)
+
 # A </script> inside the JSON would end the block early and break the page.
 check("closing tags inside the payload are escaped",
       "<\\/" in _html or "</" not in _m.group(1))

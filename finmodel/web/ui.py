@@ -142,6 +142,28 @@ def load_history_map() -> dict:
 
 
 @st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+def load_atlas_html() -> str:
+    """The Market Atlas strip and summary, as markup, cached like every
+    other read here.
+
+    Cached as the rendered string rather than as the series objects: the
+    aggregation is a scan of the whole history table and Streamlit re-runs
+    the script on every keystroke in the search box. The markup depends on
+    nothing the widgets change, so one computation serves every rerun.
+
+    Returns "" when there is nothing to draw. The strip is decoration over
+    a screener whose numbers stand on their own, so a failure here must
+    cost the strip and not the page — `atlas.from_database` swallows the
+    read, and an empty series renders no frame rather than an empty one.
+    """
+    from . import atlas
+    try:
+        return atlas.atlas_html(atlas.from_database(get_db()))
+    except Exception:
+        return ""
+
+
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
 def load_benchmarks(sector: str) -> list[dict]:
     rows = get_db().benchmarks(sector)
     if SERVE_MARKET_DATA:
@@ -204,6 +226,8 @@ def clear_caches() -> None:
     load_company.clear()
     load_universe.clear()
     load_tickers.clear()
+    load_history_map.clear()
+    load_atlas_html.clear()
     load_benchmarks.clear()
     load_research.clear()
 

@@ -13,7 +13,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pandas as pd
 import streamlit as st
 
-from finmodel.web import glyphs as G, tokens as T, ui
+from finmodel.web import atlas as A, glyphs as G, tokens as T, ui
 
 
 def _fb(v) -> str:
@@ -186,10 +186,10 @@ def column_config() -> dict:
 
 
 # --------------------------------------------------------------------------
-st.title("Equity health screener")
+st.title("Market Atlas")
 st.caption(
-    "Financial health, forensic accounting checks and peer-relative ranking, "
-    "computed from SEC filings. No estimates, no price targets, no verdicts."
+    "Sector cash conversion and a company-level health screen, computed from "
+    "SEC filings. No estimates, no price targets, no verdicts."
 )
 
 if not ui.require_data():
@@ -202,6 +202,24 @@ c2.metric("Pass screen", f"{stats.get('passing') or 0:,}")
 c3.metric("Sectors", stats.get("sectors") or 0)
 c4.metric("Latest FY", stats.get("latest_year") or "—")
 c5.metric("Backend", ui.backend_name())
+
+# --------------------------------------------------------------------------
+# Sector strip and market summary. Rendered through st.markdown, never
+# st.html: st.html sanitises <svg> out, which once shipped a screener with
+# every sparkline missing while the generated markup was perfectly correct
+# and every test passed.
+# --------------------------------------------------------------------------
+_atlas = ui.load_atlas_html()
+if _atlas:
+    st.markdown(f"<style>{G.CSS}{A.CSS}</style>{_atlas}",
+                unsafe_allow_html=True)
+    st.caption(
+        "Each card is the **median free-cash-flow margin** across that "
+        f"sector's filers, by fiscal year. A year counts only where at least "
+        f"{A.MIN_FILERS} constituents have filed it, so the span and the "
+        "filer count differ between cards — fiscal years do not align. A "
+        "dotted rule marks zero wherever a sector's median goes negative."
+    )
 
 # --------------------------------------------------------------------------
 # filters

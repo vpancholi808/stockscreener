@@ -424,6 +424,84 @@ Run it: `streamlit run streamlit_app.py`. Tested by `test_streamlit.py`
   models alone; `requirements-web.txt` adds FastAPI. CI installs the superset
   so an undeclared dependency cannot pass.
 
+## Market Atlas sector strip (finmodel/web/atlas.py)
+
+The screener leads with a row of sector cards — name, median FCF margin,
+change pill, area sparkline — and a four-statement market summary, on BOTH
+surfaces: `build_site.py` renders it at build time, `views/screener.py`
+renders it through `ui.load_atlas_html()`. One module produces the markup
+for both. Tested by `test_atlas.py`, offline.
+
+- **The metric is the MEDIAN free-cash-flow margin per sector per fiscal
+  year**, from `financial_history` joined to `companies`. Nothing on the
+  page touches a price: the one number a sector strip would most obviously
+  show — an index level — is exactly the number the licensing position
+  forbids. The median, not the mean, for the reason stated throughout this
+  file: eight filers at 1% and one at 90% have a mean of 10.9%.
+- **A fiscal year needs `MIN_FILERS` (8) constituents or it is dropped, and
+  the surviving count is printed on the card.** Fiscal years do not align:
+  on the live index FY2026 holds 28 IT filers and 1 Materials filer because
+  most of the index has not filed yet. A median over one company is not a
+  sector, and drawing it invents a swing that is pure sampling. The
+  consequence is that cards end on different years — Industrials at FY2026
+  next to Energy at FY2025 — and the span on each card says so. Forcing a
+  common year would throw away complete observations to tidy a grid.
+- **The zero baseline is drawn whenever the series goes negative, not only
+  when it crosses.** Utilities is persistently negative (medians around
+  −9%); scaled to its own min and max it draws the same shape as a healthy
+  climb. Zero enters the y-domain and the fill hangs from the dotted rule
+  rather than from the frame, so the deficit is the area you see.
+- **The summary states evidence and never a verdict.** Same rule as
+  `research.py`, applied to the slot most likely to drift: it is where
+  Google Finance puts news. Statements are generated from the aggregates,
+  each carries its filer count, and `test_atlas.py` greps the output for
+  buy/sell/attractive/overvalued and friends. One of the four is always a
+  coverage note, because what a dashboard is standing on is the first thing
+  a reader should be able to check.
+- **The strip is decoration and must fail like decoration.**
+  `atlas.from_database` swallows the read and `atlas_html([])` returns an
+  empty string, so a broken history query costs the strip and not the
+  screener. `test_web.py` asserts both directions by building the page from
+  a fixture below the filer floor.
+- **`glyphs._vals` dropped None but not NaN.** `float("nan")` converts
+  without raising, so a NaN reached an SVG coordinate and emitted
+  `points="85.0,nan"`, which a browser draws as nothing — indistinguishable
+  from a legitimately flat mark. pandas produces NaN for every missing
+  cell, so this was the common case. It is filtered now.
+
+## Dark is the default (tokens.DEFAULT_DARK)
+
+Every surface renders dark unless the viewer asks for light. The static
+page's unqualified `:root` carries the dark palette, `prefers-color-scheme:
+light` and `data-theme="light"` reach the light one, and the Streamlit app
+follows `theme.base` in `.streamlit/config.toml` (Streamlit resolves its own
+text and widget colours server-side, so a media query there paints one
+theme's text over the other's ground — see theme.py).
+
+- **Flipping the default is not a swap of two hex values.** The glyph
+  opacities were calibrated against white, where a 10% wash of a colour is a
+  visible tint; against near-black the same 10% is the background. Each
+  palette now carries its own (`fill_op`, `track_op`, `l1_op`, `off_op`,
+  `tick_op`, `mono_pct`) and `glyphs.CSS` reads them as custom properties
+  with the light values as fallbacks. Measured: sparkline fills and health
+  "off" segments were invisible on black at the old numbers.
+- **A hairline is a step DOWN in luminance on white and a step UP on
+  black.** `line`, `hair` and `hover` are chosen against their own ground,
+  not inverted. `test_atlas.py` asserts the ordering page < hover < line.
+- **`#0c0f12` reads as charcoal, not black.** The dark background is
+  `#0a0a0b`, near-neutral; the blue cast is gone. Changed in tokens.py only
+  — it remains the single source of truth, and `.streamlit/config.toml` is
+  the one place a hex is repeated because TOML cannot import Python.
+  `test_atlas.py` asserts the four values still match `tokens.DARK`.
+- **The exception-based colouring survives the flip.** A healthy row is
+  still uncoloured; the neutral is simply light ink instead of black.
+  Contrast of `up`, `down`, `warn`, `ink` and `accent` against the dark
+  background is asserted at 4.5:1, and `up`/`down` are checked for hue
+  distance AND greyscale separation so the deuteranopia-safe pairing holds.
+- **The toggle's first press must leave the default.** Reading an unset
+  `data-theme` and flipping to "dark" made the first click appear to do
+  nothing, because dark was already what was showing.
+
 ## Return statistics and performance (returns.py, performance.py, data/yahoo.py)
 
 Ported from the FINA4472 return-statistics and multi-asset notebooks, with the

@@ -147,11 +147,31 @@ if check(at, "screener"):
     # the running app in a real browser and count the nodes.
     for marker, label in (("gl-health", "health segments"),
                           ("gl-sp", "sparklines"),
-                          ("ghead", "sector group headers")):
+                          ("ghead", "sector group headers"),
+                          ("atlas-strip", "the sector strip"),
+                          ("gl-area", "sector card sparklines"),
+                          ("atlas-sum", "the market summary")):
         if marker in body:
             ok("%s present" % label)
         else:
-            fail("%s missing from the rendered table" % label)
+            fail("%s missing from the rendered page" % label)
+
+    # Same strip as the static site, from the same module. The strip is
+    # also where a verdict would most naturally creep in, so the page is
+    # checked for one here as well as in test_atlas.py.
+    cards = body.count('class="ix"')
+    if cards >= 5 and cards == body.count("gl gl-area"):
+        ok("sector strip draws %d cards, each with an area sparkline" % cards)
+    else:
+        fail("sector strip drew %d cards and %d sparklines"
+             % (cards, body.count("gl gl-area")))
+    _verdicts = [w for w in ("attractive", "overvalued", "undervalued",
+                             "we recommend", "a buy", "a sell")
+                 if w in body.lower()]
+    if _verdicts:
+        fail("the market summary issued a verdict: %s" % _verdicts)
+    else:
+        ok("the market summary states evidence and no verdict")
 
     at.toggle[0].set_value(True).run()
     if check(at, "passing-only toggle"):

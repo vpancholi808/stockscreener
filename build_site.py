@@ -134,6 +134,15 @@ tr.ghead:hover td{background:var(--bg)}
 .gbar{display:block;height:3px;background:var(--up);border-radius:2px;opacity:.8}
 """
 
+# Page-level placement for the shared atlas markup. The cards, their type
+# and their colours come from atlas.CSS, which both surfaces use; only the
+# fit into this page's furniture lives here.
+_ATLAS_PAGE_CSS = """
+.atlas{margin:0 0 14px}
+.atlas-note{margin:10px 2px 18px;color:var(--faint);font-size:11.5px;
+  line-height:1.55;max-width:95ch}
+"""
+
 TEMPLATE = """<!doctype html>
 <html lang="en">
 <head>
@@ -142,13 +151,19 @@ TEMPLATE = """<!doctype html>
 <title>__TITLE__</title>
 <meta name="description" content="Equity health screening computed from SEC filings.">
 <style>
-/* Same design system as frontier.html: frosted panels over a fixed gradient
-   mesh, cool and bright in light mode, warm and deep in dark. Every colour is
-   a token so both themes are designed rather than inverted. */
-:root{__LIGHT__}
-@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){__DARK__}}
+/* DARK IS THE DEFAULT (tokens.DEFAULT_DARK). The unqualified :root carries
+   the dark palette, so a visitor who has expressed no preference gets it;
+   light is reached by asking for it, either through the system setting or
+   through the toggle, and neither palette is an inversion of the other —
+   both are written against their own ground in tokens.py. The order below
+   matters: the explicit data-theme rules come last so the toggle always
+   beats the media query. */
+:root{__DARK__}
+@media (prefers-color-scheme:light){:root:not([data-theme="dark"]){__LIGHT__}}
+:root[data-theme="light"]{__LIGHT__}
 :root[data-theme="dark"]{__DARK__}
 __GLYPHCSS__
+__ATLASCSS__
 body{margin:0;background:var(--base);color:var(--ink);
   font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,
   "Helvetica Neue",Arial,sans-serif;-webkit-text-size-adjust:100%}
@@ -292,6 +307,13 @@ summary{cursor:pointer;color:var(--accent)}
   <p class="nav"><a href="./frontier.html">Efficient frontier &rarr;</a></p>
   <div class="stats" id="stats"></div>
 </header>
+
+<!-- Sector strip and market summary, rendered at build time rather than
+     from the embedded JSON. The aggregation is a scan of the whole filing
+     history and its result is the same for every visitor, so computing it
+     once here is cheaper than shipping the rows and a reducer to each
+     browser. If the strip is absent the page below is unaffected. -->
+__ATLAS__
 
 <div class="tools">
   <input type="search" id="q" placeholder="Ticker or company" aria-label="Search">
@@ -727,8 +749,11 @@ document.getElementById('csv').onclick = () => {
 };
 
 document.getElementById('theme').onclick = () => {
+  // Dark is the default, so an unset attribute means dark and the first
+  // click must go to light. Reading the attribute alone and flipping to
+  // 'dark' would make the first press appear to do nothing.
   const now = document.documentElement.getAttribute('data-theme');
-  const next = now === 'dark' ? 'light' : 'dark';
+  const next = now === 'light' ? 'dark' : 'light';
   document.documentElement.setAttribute('data-theme', next);
   try { localStorage.setItem('theme', next); } catch (e) {}
 };
@@ -785,23 +810,50 @@ routeFromHash();
 """
 
 
+def atlas_section(db) -> str:
+    """The Market Atlas strip, or nothing at all.
+
+    Decoration over a screener that stands on its own, so a failure here
+    costs the strip and not the build: `atlas.from_database` swallows the
+    read and an empty series renders no markup rather than an empty frame.
+    """
+    from finmodel.web import atlas
+    series = atlas.from_database(db)
+    body = atlas.atlas_html(series)
+    if not body:
+        return ""
+    return (body + '<p class="atlas-note">Each card is the median '
+            'free-cash-flow margin across that sector’s filers, by '
+            'fiscal year. A year counts only where at least %d constituents '
+            'have filed it, so the span and the filer count differ between '
+            'cards — fiscal years do not align. A dotted rule marks zero '
+            'wherever a sector’s median goes negative.</p>'
+            % atlas.MIN_FILERS)
+
+
 def build(db, title: str) -> str:
+    from finmodel.web import atlas as _atlas
+
     data = collect(db)
     payload = json.dumps(data, separators=(",", ":"), allow_nan=False)
     # </script> inside the JSON would terminate the block early.
     payload = payload.replace("</", "<\\/")
     return (TEMPLATE
             .replace("__TITLE__", title)
+            .replace("__ATLAS__", atlas_section(db))
             .replace("__DATA__", payload)
             .replace("__LIGHT__", _tok.css_vars_compat(False))
             .replace("__DARK__", _tok.css_vars_compat(True))
+            .replace("__ATLASCSS__", _atlas.CSS + _ATLAS_PAGE_CSS)
             .replace("__GLYPHCSS__", _GLYPH_CSS))
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--out", default="site/index.html")
-    ap.add_argument("--title", default="S&P 500 Equity Health Screener")
+    # The page is the Market Atlas dashboard now: sector strip, market
+    # summary, then the screener table. The title follows it.
+    ap.add_argument("--title", default="Market Atlas \u00b7 S&P 500")
     args = ap.parse_args()
 
     from finmodel.web.store import Database

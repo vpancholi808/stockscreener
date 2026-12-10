@@ -398,6 +398,31 @@ class Database:
             out.setdefault(str(row["cik"]), []).append(row)
         return out
 
+    def sector_fcf_rows(self) -> list[dict]:
+        """One row per company per fiscal year: sector, year, revenue, fcf.
+
+        The input to the Market Atlas sector strip (web/atlas.py), which
+        takes the MEDIAN margin per sector per year. The median is computed
+        in Python rather than in SQL because the two backends spell it
+        differently — SQLite has no median at all and Postgres needs
+        PERCENTILE_CONT — and because the filer count behind each year has
+        to come back with the number regardless.
+
+        Rows with a non-positive revenue are dropped here: the margin is
+        fcf/revenue and a non-positive denominator makes it undefined, not
+        extreme. A NULL fcf is dropped too, never read as zero.
+        """
+        conn = self.connect()
+        cur = conn.cursor()
+        cur.execute(
+            "SELECT c.sector AS sector, h.fiscal_year AS fiscal_year, "
+            "h.revenue AS revenue, h.fcf AS fcf "
+            "FROM financial_history h JOIN companies c ON c.cik = h.cik "
+            "WHERE c.sector IS NOT NULL AND h.revenue > 0 "
+            "AND h.fcf IS NOT NULL "
+            "ORDER BY c.sector, h.fiscal_year")
+        return self._rows_to_dicts(cur)
+
     def compute_sector_percentiles(self):
         """Rank each company inside its own sector, not against the market.
 
