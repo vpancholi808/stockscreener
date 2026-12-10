@@ -5,10 +5,16 @@ name: pages
 # Two pages, with different data requirements:
 #
 #   index.html     the screener, a rendering of 497 real S&P 500 companies.
-#                  Needs a loaded database, so it is built by the
-#                  sp500-real-data workflow and committed; this workflow
-#                  publishes whatever was last committed rather than
-#                  rebuilding it, so a deploy never waits on SEC.
+#                  REBUILT HERE, from the database committed at
+#                  data/sp500.db, so a change to build_site.py reaches the
+#                  live site. It used to publish whatever site/index.html
+#                  was last committed, which meant a month of redesign work
+#                  deployed successfully and changed nothing: the workflow
+#                  was green, the file it shipped was from November, and
+#                  the only symptom was someone saying the site still
+#                  looked old. Rebuilding from the committed database keeps
+#                  the original guarantee — a deploy still never waits on
+#                  SEC — while removing the stale-artifact trap.
 #   frontier.html  the efficient frontier and the CAL. Needs no data at all —
 #                  the inputs are assumptions the reader sets and the
 #                  arithmetic runs in their browser — so it is built here on
@@ -54,6 +60,23 @@ jobs:
         with:
           python-version: "3.12"
 
+      - name: Install (screener build only)
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-core.txt
+
+      - name: Rebuild the screener from the committed database
+        env:
+          DATABASE_URL: sqlite:///data/sp500.db
+        run: |
+          if [ -s data/sp500.db ]; then
+            python build_site.py --out site/index.html
+            echo "::notice::rebuilt site/index.html from data/sp500.db"
+          else
+            echo "::warning::data/sp500.db is missing — publishing the \
+          committed site/index.html, which may be stale."
+          fi
+
       - name: Build the frontier page
         run: |
           # stdlib only — no pip install, so a deploy cannot break on a
@@ -63,6 +86,15 @@ jobs:
       - name: Check what we are about to publish
         run: |
           test -s site/frontier.html || { echo "::error::frontier.html missing"; exit 1; }
+          # The redesign shipped nothing for weeks because a successful
+          # deploy and a current page are different things. Assert the
+          # published file actually carries the current markup rather than
+          # trusting that the build step ran.
+          if [ -s site/index.html ] && ! grep -q "gl-health" site/index.html; then
+            echo "::error::site/index.html has no glyph markup — it is a \
+          pre-redesign build. Refusing to publish a stale screener."
+            exit 1
+          fi
           if [ ! -s site/index.html ]; then
             echo "::warning::site/index.html is missing — publishing the \
           frontier page alone. Run the 'sp500 real data' workflow to build \
