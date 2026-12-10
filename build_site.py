@@ -53,6 +53,24 @@ DISCLAIMER = ("Annual SEC filing data, as last filed. "
               "Not investment advice.")
 
 
+def _thresholds() -> list:
+    """The twelve checks, in display order, as (key, label, cmp, value)."""
+    from finmodel.scorecard import ScorecardConfig
+    c = ScorecardConfig()
+    return [
+        ["gross_margin", "Gross margin", "ge", c.min_gross_margin, "pct"],
+        ["operating_margin", "Operating margin", "ge", c.min_operating_margin, "pct"],
+        ["fcf_margin", "FCF margin", "ge", c.min_fcf_margin, "pct"],
+        ["roe", "Return on equity", "ge", c.min_roe, "pct"],
+        ["roic", "Return on capital", "ge", c.min_roic, "pct"],
+        ["cash_conversion", "Cash conversion", "ge", c.min_cash_conversion, "x"],
+        ["net_debt_to_ebitda", "Net debt / EBITDA", "le", c.max_net_debt_to_ebitda, "x"],
+        ["debt_to_equity", "Debt / equity", "le", c.max_debt_to_equity, "x"],
+        ["interest_coverage", "Interest coverage", "ge", c.min_interest_coverage, "x"],
+        ["current_ratio", "Current ratio", "ge", c.min_current_ratio, "x"],
+    ]
+
+
 def collect(db) -> dict:
     import pandas as pd
 
@@ -101,6 +119,9 @@ def collect(db) -> dict:
         "serves_market_data": SERVE_MARKET_DATA,
         "built": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "disclaimer": DISCLAIMER,
+        # Emitted from ScorecardConfig rather than restated in JS, so the
+        # page cannot show one threshold while the score uses another.
+        "thresholds": _thresholds(),
     }
 
 
@@ -175,6 +196,42 @@ label.chk{display:flex;align-items:center;gap:6px;color:var(--muted);
 .count{color:var(--muted);font-size:14px;margin-left:auto}
 footer p{margin:0}
 .fine{opacity:.75}
+/* --- company page ------------------------------------------------- */
+.dtk{font-weight:650;letter-spacing:-.02em}
+.dsc{color:var(--faint);font-size:12px}
+.kpis{display:flex;gap:34px;flex-wrap:wrap;margin:4px 0 14px}
+.kpi .k{display:block;font-size:10px;letter-spacing:.08em;text-transform:uppercase;
+  color:var(--faint);margin-bottom:3px}
+.kpi .v{font-size:21px;font-variant-numeric:tabular-nums;letter-spacing:-.02em}
+.kpi .d{font-size:11.5px;color:var(--mute);margin-left:5px}
+svg.hero{color:var(--ink);display:block}
+.ax{font-size:9.5px;fill:var(--faint);letter-spacing:.06em}
+.lg{display:flex;gap:18px;font-size:10.5px;color:var(--faint);margin:-2px 0 4px}
+.lg span{display:inline-flex;align-items:center;gap:6px}
+.sw{width:9px;height:9px;border-radius:2px;background:currentColor;opacity:.16}
+.swl{width:12px;height:2px;background:currentColor;border-radius:2px}
+.db h3{font-size:10px;font-weight:650;letter-spacing:.1em;text-transform:uppercase;
+  color:var(--faint);margin:26px 0 11px;padding-bottom:7px;
+  border-bottom:1px solid var(--line)}
+.checks{display:grid;grid-template-columns:repeat(2,1fr);gap:0 32px}
+.chk{display:flex;align-items:baseline;gap:9px;padding:6px 0;
+  border-bottom:1px solid var(--hair);font-variant-numeric:tabular-nums;
+  font-size:12.5px}
+.chk .dot{font-size:8px;width:9px}
+.chk.pass .dot{color:var(--up)}
+.chk.fail .dot{color:var(--down)}
+.chk.na .dot{color:var(--faint)}
+.chk .cn{flex:1}
+.chk .cv{font-weight:550}
+.chk .ct{font-size:10.5px;color:var(--faint);width:58px;text-align:right}
+.chk.na .cv{color:var(--faint);font-weight:400}
+.mini .r{text-align:right}
+.mini .yoy{color:var(--mute)}
+.mini .dim,.dim{color:var(--faint);font-size:11px}
+.pad{margin-top:22px}
+.mini .g{line-height:0;width:52px}
+@media (max-width:760px){.checks{grid-template-columns:1fr}
+  .kpis{gap:20px}.kpi .v{font-size:18px}}
 /* A scrolling panel rather than a bare overflow wrapper. position:sticky
    inside an overflow-x container sticks to THAT scrollport, not the viewport,
    so a page-level sticky header there lands behind the first row. Giving the
@@ -487,73 +544,128 @@ function render() {
     tr.onclick = () => detail(tr.dataset.cik));
 }
 
+function heroChart(hist, w=760, h=170, pad=22){
+  const yrs = hist.map(x=>x.fiscal_year);
+  const rev = hist.map(x=>x.revenue||0), fcf = hist.map(x=>x.fcf||0);
+  const hi = Math.max(Math.max(...rev), Math.max(...fcf)) || 1;
+  const ih = h-32, step = (w-pad*2)/rev.length, bw = step*.46;
+  let bars=''; const pts=[];
+  rev.forEach((v,i)=>{ const cx=pad+step*i+step/2, bh=v/hi*ih;
+    bars += '<rect x="'+(cx-bw/2).toFixed(1)+'" y="'+(ih-bh+6).toFixed(1)+'" width="'
+         +bw.toFixed(1)+'" height="'+bh.toFixed(1)+'" rx="1.5" class="gl-l1"/>';
+    pts.push([cx, ih - fcf[i]/hi*ih + 6]); });
+  const line = pts.map(a=>a[0].toFixed(1)+','+a[1].toFixed(1)).join(' ');
+  const dots = pts.map(a=>'<circle cx="'+a[0].toFixed(1)+'" cy="'+a[1].toFixed(1)
+    +'" r="2.6" fill="currentColor"/>').join('');
+  const labs = yrs.map((y,i)=>'<text x="'+(pad+step*i+step/2).toFixed(1)+'" y="'+(h-6)
+    +'" text-anchor="middle" class="ax">FY'+String(y).slice(2)+'</text>').join('');
+  return '<svg class="hero" viewBox="0 0 '+w+' '+h+'" width="100%" height="'+h+'">'
+    +bars+'<polyline points="'+line+'" fill="none" stroke="currentColor" '
+    +'stroke-width="1.8" stroke-linejoin="round"/>'+dots+labs+'</svg>';
+}
+
+function spread(v, b, w=140){
+  if (v==null || !b || b.p25==null || b.p75==null) return '<span class="gl-na">·</span>';
+  let lo=Math.min(b.p25,v), hi=Math.max(b.p75,v), rng=(hi-lo)||1;
+  lo-=rng*.15; hi+=rng*.15; rng=hi-lo;
+  const pos=x=>(x-lo)/rng*w;
+  const cls=(b.median!=null && v>=b.median)?'':'gl-down';
+  return '<svg class="gl '+cls+'" width="'+w+'" height="13" viewBox="0 0 '+w+' 13">'
+    +'<line x1="0" y1="6.5" x2="'+w+'" y2="6.5" class="gl-track"/>'
+    +'<rect x="'+pos(b.p25).toFixed(1)+'" y="3.5" width="'
+    +Math.max(pos(b.p75)-pos(b.p25),1).toFixed(1)+'" height="6" rx="1" class="gl-l1"/>'
+    +(b.median==null?'':'<line x1="'+pos(b.median).toFixed(1)+'" y1="2" x2="'
+      +pos(b.median).toFixed(1)+'" y2="11" class="gl-tick"/>')
+    +'<circle cx="'+pos(v).toFixed(1)+'" cy="6.5" r="3.2" fill="currentColor"/></svg>';
+}
+
 function detail(cik) {
   const r = D.companies.find(c => String(c.cik) === String(cik));
   if (!r) return;
-  document.getElementById('dname').textContent =
-    (r.name || r.ticker) + ' (' + r.ticker + ')';
-  document.getElementById('dmeta').textContent =
-    [r.sector, 'FY' + r.fiscal_year + ' as filed',
-     'data quality ' + (r.data_quality || '—')].join(' · ');
-
-  const metrics = [
-    ['Health', (r.health_passed ?? '?') + '/' + (r.health_total ?? '?')],
-    ['Sector rank', r.sector_percentile == null ? '—' :
-      Math.round(r.sector_percentile * 100) + 'th'],
-    ['Revenue', fmt.money(r.revenue)], ['Growth', fmt.pct(r.revenue_growth)],
-    ['Gross margin', fmt.pct(r.gross_margin)],
-    ['Operating margin', fmt.pct(r.operating_margin)],
-    ['Net margin', fmt.pct(r.net_margin)], ['FCF margin', fmt.pct(r.fcf_margin)],
-    ['ROIC', fmt.pct(r.roic)], ['ROE', fmt.pct(r.roe)],
-    ['Net debt/EBITDA', fmt.x(r.net_debt_to_ebitda)],
-    ['Interest cover', fmt.x(r.interest_coverage)],
-    ['Current ratio', fmt.x(r.current_ratio)],
-    ['Piotroski', r.piotroski == null ? '—' : Math.round(r.piotroski) + '/9'],
-    ['Altman Z', fmt.num(r.altman)], ['Beneish M', fmt.num(r.beneish)]
-  ];
-  let html = '<div class="grid">' + metrics.map(([k, v]) =>
-    `<div><b>${v}</b><span>${k}</span></div>`).join('') + '</div>';
-
   const hist = D.history[String(cik)] || [];
+  const bench = D.benchmarks[r.sector] || {};
+  if (location.hash !== '#c/' + r.ticker) location.hash = 'c/' + r.ticker;
+
+  document.getElementById('dname').innerHTML =
+    '<span class="dtk">' + esc(r.ticker) + '</span> ' + esc(r.name || '');
+  document.getElementById('dmeta').innerHTML = health(r)
+    + ' <span class="dsc">' + (r.health_passed ?? '?') + '/' + (r.health_total ?? '?')
+    + ' applicable checks</span> · ' + esc(r.sector || '')
+    + ' · FY' + r.fiscal_year + ' as filed';
+
+  const kpi = (k,v,d) => '<div class="kpi"><span class="k">'+k+'</span>'
+    + '<span class="v">'+v+'</span>' + (d?'<span class="d">'+d+'</span>':'') + '</div>';
+  let html = '<div class="kpis">'
+    + kpi('Revenue', fmt.money(r.revenue), fmt.pct(r.revenue_growth)+' YoY')
+    + kpi('Free cash flow', fmt.money(r.fcf), fmt.pct(r.fcf_margin)+' margin')
+    + kpi('Operating margin', fmt.pct(r.operating_margin))
+    + kpi('Return on capital', fmt.pct(r.roic))
+    + kpi('Sector rank', r.sector_percentile==null ? '—'
+        : Math.round(r.sector_percentile*100)+'%')
+    + '</div>';
+
+  // The anchor visual is revenue against free cash flow, not price. This
+  // site does not serve prices, and for a fundamentals tool that is the
+  // more honest anchor anyway.
+  if (hist.length > 1) html += heroChart(hist)
+    + '<div class="lg"><span><i class="sw"></i>Revenue</span>'
+    + '<span><i class="swl"></i>Free cash flow</span></div>';
+
+  html += '<h3>Health scorecard</h3><div class="checks">';
+  D.thresholds.forEach(([k, label, cmp, t, kind]) => {
+    const v = r[k], f = kind==='pct' ? fmt.pct : fmt.x;
+    // An absent input is N/A, never a failure: a lender reports no gross
+    // profit and is not thereby unhealthy.
+    const st = v==null ? null : (cmp==='ge' ? v>=t : v<=t);
+    html += '<div class="chk '+(st===null?'na':st?'pass':'fail')+'">'
+      + '<span class="dot">'+(st===null?'·':st?'●':'○')+'</span>'
+      + '<span class="cn">'+label+'</span>'
+      + '<span class="cv">'+(v==null?'n/a':f(v))+'</span>'
+      + '<span class="ct">'+(cmp==='ge'?'≥ ':'≤ ')+f(t)+'</span></div>';
+  });
+  html += '</div>';
+
   if (hist.length) {
     const keys = [['revenue','Revenue'],['gross_profit','Gross profit'],
       ['operating_income','Operating income'],['net_income','Net income'],
-      ['operating_cash_flow','Operating cash flow'],['capex','Capex'],
-      ['fcf','Free cash flow'],['total_assets','Total assets'],
-      ['total_equity','Total equity'],['total_debt','Total debt']];
-    html += '<h3>Filed history</h3><table class="mini"><tr><th></th>' +
-      hist.map(h => '<th style="text-align:right">FY' + h.fiscal_year +
-        '</th>').join('') + '</tr>' +
-      keys.map(([k, label]) => '<tr><td>' + label + '</td>' +
-        hist.map(h => '<td style="text-align:right">' + fmt.money(h[k]) +
-          '</td>').join('') + '</tr>').join('') + '</table>';
+      ['ebitda','EBITDA'],['operating_cash_flow','Operating cash flow'],
+      ['capex','Capital expenditure'],['fcf','Free cash flow'],
+      ['total_assets','Total assets'],['total_equity','Total equity'],
+      ['total_debt','Total debt']];
+    html += '<h3>Financial statements</h3><table class="mini"><tr><th></th>'
+      + hist.map(h=>'<th class="r">FY'+String(h.fiscal_year).slice(2)+'</th>').join('')
+      + '<th class="r">YoY</th><th></th></tr>'
+      + keys.map(([k,label]) => {
+          const vs = hist.map(h=>h[k]);
+          const a = vs[vs.length-2], b = vs[vs.length-1];
+          const yoy = (a==null||b==null||a===0) ? '—'
+            : (((b-a)/Math.abs(a)*100>=0?'+':'') + ((b-a)/Math.abs(a)*100).toFixed(0) + '%');
+          return '<tr><td>'+label+'</td>'
+            + hist.map(h=>'<td class="r">'+fmt.money(h[k])+'</td>').join('')
+            + '<td class="r yoy">'+yoy+'</td>'
+            + '<td class="g">'+spark(cik,k,46,14)+'</td></tr>';
+        }).join('') + '</table>';
   }
 
-  const bench = D.benchmarks[r.sector] || {};
-  const cmp = [['gross_margin','Gross margin'],['operating_margin','Operating margin'],
-    ['net_margin','Net margin'],['fcf_margin','FCF margin'],['roe','ROE'],
-    ['roic','ROIC'],['revenue_growth','Revenue growth'],
-    ['current_ratio','Current ratio'],['net_debt_to_ebitda','Net debt/EBITDA']]
+  const cmps = [['gross_margin','Gross margin','pct'],
+    ['operating_margin','Operating margin','pct'],['fcf_margin','FCF margin','pct'],
+    ['roic','Return on capital','pct'],['roe','Return on equity','pct'],
+    ['revenue_growth','Revenue growth','pct'],
+    ['net_debt_to_ebitda','Net debt / EBITDA','x']]
     .filter(([k]) => bench[k] && bench[k].median != null && r[k] != null);
-  if (cmp.length) {
-    html += '<h3>Against the ' + r.sector + ' median</h3>' +
-      '<table class="mini"><tr><th>Metric</th><th style="text-align:right">This company</th>' +
-      '<th style="text-align:right">Sector median</th><th style="text-align:right">Peers</th></tr>' +
-      cmp.map(([k, label]) => {
-        const ratio = ['current_ratio','net_debt_to_ebitda'].includes(k);
-        const f = ratio ? fmt.x : fmt.pct;
-        return '<tr><td>' + label + '</td><td style="text-align:right">' +
-          f(r[k]) + '</td><td style="text-align:right">' +
-          f(bench[k].median) + '</td><td style="text-align:right">' +
-          (bench[k].count ?? '—') + '</td></tr>';
-      }).join('') + '</table>' +
-      '<p style="color:var(--muted);font-size:13px">Comparisons use the ' +
-      'median. A sector needs at least five constituents reporting a metric ' +
-      'before a benchmark is shown.</p>';
+  if (cmps.length) {
+    html += '<h3>Position within ' + esc(r.sector || 'sector') + '</h3><table class="mini">'
+      + cmps.map(([k,label,kind]) => {
+          const f = kind==='pct' ? fmt.pct : fmt.x;
+          return '<tr><td>'+label+'</td><td class="r">'+f(r[k])+'</td>'
+            + '<td class="g">'+spread(r[k], bench[k])+'</td>'
+            + '<td class="dim">median '+f(bench[k].median)
+            + ' · '+(bench[k].count ?? '—')+' peers</td></tr>';
+        }).join('') + '</table>';
   }
-  html += '<p style="color:var(--muted);font-size:13px">This page reports ' +
-    'what the filed figures show. It contains no buy, sell or hold ' +
-    'recommendation, and none should be inferred.</p>';
+
+  html += '<p class="dim pad">This page reports what the filed figures show. ' +
+    'It contains no buy, sell or hold recommendation, and none should be inferred.</p>';
   document.getElementById('dbody').innerHTML = html;
   document.getElementById('dlg').showModal();
 }
@@ -604,6 +716,24 @@ document.getElementById('licence').textContent = D.serves_market_data
 document.getElementById('disc').remove();
 
 statCards(); header(); render();
+
+// A company is addressable. Opening one writes #c/TICKER, so a link can be
+// sent to someone and lands on that company rather than the bare table;
+// closing clears it, and the browser back button closes the page because
+// the hash is what opened it. Without this the detail view existed only as
+// a modal that no URL could reach.
+function routeFromHash(){
+  const m = (location.hash || '').match(/^#c[/]([A-Za-z0-9.-]+)$/);
+  const dlg = document.getElementById('dlg');
+  if (!m) { if (dlg.open) dlg.close(); return; }
+  const r = D.companies.find(c => (c.ticker || '').toUpperCase() === m[1].toUpperCase());
+  if (r) detail(r.cik); else if (dlg.open) dlg.close();
+}
+addEventListener('hashchange', routeFromHash);
+document.getElementById('dlg').addEventListener('close', () => {
+  if (location.hash.startsWith('#c/')) history.replaceState(null, '', location.pathname);
+});
+routeFromHash();
 </script>
 </body>
 </html>
