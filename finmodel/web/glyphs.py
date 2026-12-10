@@ -1,0 +1,231 @@
+"""Small SVG marks that encode a number, so a row can be read rather than
+parsed.
+
+Every function here returns a self-contained `<svg>` string with no
+external dependency, sized to sit inline in a table cell. They are used by
+the static builders and the Streamlit views alike, so a change to how a
+metric reads happens once.
+
+THE RULE THESE FOLLOW
+---------------------
+Colour carries DIRECTION. Length and position carry MAGNITUDE. The two are
+never collapsed, because a mark whose only signal is hue is invisible to a
+red-green colourblind reader and to anyone printing in greyscale.
+
+So a threshold bar keeps its dashed tick at the threshold *and* turns
+colour when it crosses; a leverage marker keeps its ring *and* turns
+colour; a sparkline keeps its slope *and* turns colour. Remove the colour
+from any mark here and it still answers the question, just more slowly.
+
+A SECOND RULE, learned the hard way
+-----------------------------------
+A glyph must not borrow the grammar of its neighbour. The leverage column
+was first drawn as a filled bar exactly like the ROIC bar beside it — but
+for leverage more is worse, so UnitedHealth and Centene rendered as long
+confident bars that read "strong" at a glance and meant the opposite. It
+is a marker on a track now: a dot's position implies no direction, so the
+threshold alone says which side is good.
+
+Absent inputs render as a faint placeholder and never as a zero, because a
+zero-length bar and an unknown value look identical and mean opposite
+things.
+"""
+from __future__ import annotations
+
+from typing import Iterable, Optional, Sequence
+
+NA = '<span class="gl-na">·</span>'
+
+
+def _vals(series: Iterable, key: Optional[str] = None) -> list[float]:
+    out = []
+    for item in series or ():
+        v = item.get(key) if key else item
+        if v is not None:
+            try:
+                out.append(float(v))
+            except (TypeError, ValueError):
+                pass
+    return out
+
+
+def trend_class(vs: Sequence[float]) -> str:
+    """Direction over the whole window: last against first.
+
+    Deliberately not the final step. A single down quarter at the end of a
+    five-year climb is noise, and colouring the whole line by it would
+    make the mark flicker between reports without the business changing.
+    """
+    if len(vs) < 2 or vs[0] == 0:
+        return "gl-flat"
+    return "gl-up" if vs[-1] > vs[0] else ("gl-down" if vs[-1] < vs[0] else "gl-flat")
+
+
+def sparkline(series, key=None, w=58, h=16, fill=True) -> str:
+    """A 5-year shape, coloured by its direction over the window."""
+    vs = _vals(series, key)
+    if len(vs) < 2:
+        return NA
+    lo, hi = min(vs), max(vs)
+    rng = (hi - lo) or 1.0
+    step = w / (len(vs) - 1)
+    pts = [(i * step, h - 1.5 - (v - lo) / rng * (h - 3)) for i, v in enumerate(vs)]
+    d = " ".join(f"{x:.1f},{y:.1f}" for x, y in pts)
+    cls = trend_class(vs)
+    area = ""
+    if fill:
+        poly = f"{pts[0][0]:.1f},{h} " + d + f" {pts[-1][0]:.1f},{h}"
+        area = f'<polygon points="{poly}" class="gl-fill"/>'
+    lx, ly = pts[-1]
+    return (f'<svg class="gl gl-sp {cls}" width="{w}" height="{h}" '
+            f'viewBox="0 0 {w} {h}" aria-hidden="true">{area}'
+            f'<polyline points="{d}" fill="none" stroke="currentColor" '
+            f'stroke-width="1.3" stroke-linejoin="round" stroke-linecap="round"/>'
+            f'<circle cx="{lx:.1f}" cy="{ly:.1f}" r="1.9" fill="currentColor"/></svg>')
+
+
+def health(passed: Optional[int], total: Optional[int], band: str = "") -> str:
+    # `band` is passed through from tokens.band(); callers hand in "" for a
+    # healthy score so only the weak ones carry colour.
+    """One segment per applicable check, coloured by the score band.
+
+    The total is the APPLICABLE count, not a fixed twelve, so a bank shows
+    five segments and a manufacturer twelve. Padding a bank out to twelve
+    empty slots would redraw the bug this project just removed: it would
+    look like seven failures.
+    """
+    if not total:
+        return NA
+    p = passed or 0
+    segs = "".join(
+        f'<i class="{"on" if i < p else "off"}"></i>' for i in range(int(total)))
+    return (f'<span class="gl-health gl-{band}" title="{p} of {total} applicable '
+            f'checks passed">{segs}</span>')
+
+
+def margin_bullet(gross, operating, fcf, w=60, fcf_ok=None) -> str:
+    """Gross, operating and FCF margin as nested same-origin bars.
+
+    One glyph for the whole waterfall. The distance between the outer and
+    inner edges IS the cost structure, which three number columns make you
+    compute. Software reads as a thick dark block, a distributor as a
+    hairline.
+    """
+    if gross is None:
+        return NA
+    bw = lambda v: 0.0 if v is None else max(0.0, min(1.0, v)) * w
+    parts = [f'<rect width="{bw(gross):.1f}" height="9" rx="1" class="gl-l1"/>']
+    if operating is not None and operating > 0:
+        parts.append(f'<rect width="{bw(operating):.1f}" height="9" rx="1" class="gl-l2"/>')
+    if fcf is not None and fcf > 0:
+        cls = "gl-l3" + (" gl-down" if fcf_ok is False else "")
+        parts.append(f'<rect width="{bw(fcf):.1f}" height="9" rx="1" class="{cls}"/>')
+    return (f'<svg class="gl gl-bul" width="{w}" height="9" viewBox="0 0 {w} 9" '
+            f'aria-hidden="true">{"".join(parts)}</svg>')
+
+
+def threshold_bar(v, lo, hi, mark, w=52, higher_is_better=True) -> str:
+    """A filled bar with a dashed tick at the scorecard threshold.
+
+    For metrics where longer genuinely is better. The tick makes pass/fail
+    positional; the colour makes it instant. Either one alone is enough.
+    """
+    if v is None:
+        return NA
+    pos = lambda x: max(0.0, min(1.0, (x - lo) / (hi - lo))) * w
+    # Passing is the DEFAULT state and stays neutral; only a miss takes
+    # colour. Colouring both sides put four green marks on every row, and a
+    # page that is 90% green has no signal left in green — the eye has
+    # nothing to catch on. Marking only the exceptions means a scan down
+    # the column finds the problems, which is what a screener is for.
+    ok = (v >= mark) if higher_is_better else (v <= mark)
+    cls = "" if ok else "gl-down"
+    return (f'<svg class="gl gl-tb {cls}" width="{w}" height="11" '
+            f'viewBox="0 0 {w} 11" aria-hidden="true">'
+            f'<line x1="0" y1="9.5" x2="{w}" y2="9.5" class="gl-track"/>'
+            f'<rect y="4" width="{pos(v):.1f}" height="5" rx="1" fill="currentColor"/>'
+            f'<line x1="{pos(mark):.1f}" y1="1.5" x2="{pos(mark):.1f}" y2="10.5" '
+            f'class="gl-tick"/></svg>')
+
+
+def marker(v, lo, hi, mark=None, w=52, lower_is_better=True) -> str:
+    """A dot on a track — for metrics where a filled bar would mislead.
+
+    See the module docstring: leverage drawn as a growing bar reads as
+    strength because the column beside it uses length for quality.
+    """
+    if v is None:
+        return NA
+    pos = lambda x: max(0.0, min(1.0, (x - lo) / (hi - lo))) * w
+    bad = None
+    if mark is not None:
+        bad = (v > mark) if lower_is_better else (v < mark)
+    cls = "gl-down" if bad else ""      # exceptions only, as above
+    tick = ("" if mark is None else
+            f'<line x1="{pos(mark):.1f}" y1="1" x2="{pos(mark):.1f}" y2="10" '
+            f'class="gl-tick"/>')
+    ring = ("" if not bad else
+            f'<circle cx="{pos(v):.1f}" cy="5.5" r="4.6" fill="none" '
+            f'stroke="currentColor" stroke-width="1" opacity=".5"/>')
+    return (f'<svg class="gl gl-mk {cls}" width="{w}" height="11" '
+            f'viewBox="0 0 {w} 11" aria-hidden="true">'
+            f'<line x1="0" y1="5.5" x2="{w}" y2="5.5" class="gl-track2"/>{tick}'
+            f'<circle cx="{pos(v):.1f}" cy="5.5" r="3" fill="currentColor"/>{ring}</svg>')
+
+
+def percentile(p, w=42) -> str:
+    """Rank within sector. Neutral by design — a percentile is a position,
+    not a verdict, and colouring it would assert that high is good for
+    every metric it is ever applied to."""
+    if p is None:
+        return NA
+    x = max(0.0, min(1.0, p)) * w
+    return (f'<svg class="gl gl-pc" width="{w}" height="11" viewBox="0 0 {w} 11" '
+            f'aria-hidden="true"><line x1="0" y1="5.5" x2="{w}" y2="5.5" '
+            f'class="gl-track2"/>'
+            f'<circle cx="{x:.1f}" cy="5.5" r="2.8" fill="currentColor"/></svg>')
+
+
+def spread(v, p25, p50, p75, w=150) -> str:
+    """Company against its sector: p25-p75 as a band, median as a tick."""
+    if v is None or p25 is None or p75 is None:
+        return NA
+    lo, hi = min(p25, v), max(p75, v)
+    rng = (hi - lo) or 1.0
+    lo -= rng * .15
+    hi += rng * .15
+    rng = hi - lo
+    pos = lambda x: (x - lo) / rng * w
+    med = ("" if p50 is None else
+           f'<line x1="{pos(p50):.1f}" y1="2" x2="{pos(p50):.1f}" y2="11" class="gl-tick"/>')
+    cls = "gl-up" if (p50 is not None and v >= p50) else "gl-down"
+    return (f'<svg class="gl gl-spr {cls}" width="{w}" height="13" '
+            f'viewBox="0 0 {w} 13" aria-hidden="true">'
+            f'<line x1="0" y1="6.5" x2="{w}" y2="6.5" class="gl-track"/>'
+            f'<rect x="{pos(p25):.1f}" y="3.5" width="{max(pos(p75)-pos(p25),1):.1f}" '
+            f'height="6" rx="1" class="gl-l1"/>{med}'
+            f'<circle cx="{pos(v):.1f}" cy="6.5" r="3.2" fill="currentColor"/></svg>')
+
+
+CSS = """
+.gl{vertical-align:middle;color:var(--ink)}
+.gl-na{color:var(--faint)}
+.gl-up{color:var(--up)}
+.gl-down{color:var(--down)}
+.gl-warn{color:var(--warn)}
+.gl-flat{color:var(--mute)}
+.gl-fill{fill:currentColor;opacity:.10}
+.gl-track{stroke:currentColor;opacity:.13;stroke-width:1}
+.gl-track2{stroke:currentColor;opacity:.15;stroke-width:3;stroke-linecap:round}
+.gl-tick{stroke:currentColor;opacity:.55;stroke-width:1;stroke-dasharray:1.5 1.5}
+.gl-l1{fill:currentColor;opacity:.16}
+.gl-l2{fill:currentColor;opacity:.38}
+.gl-l3{fill:currentColor;opacity:.88}
+.gl-health{display:inline-flex;gap:1.5px;color:var(--ink)}
+.gl-health.gl-up{color:var(--up)}
+.gl-health.gl-warn{color:var(--warn)}
+.gl-health.gl-down{color:var(--down)}
+.gl-health i{width:3.5px;height:10px;border-radius:.5px;background:currentColor}
+.gl-health i.on{opacity:.85}
+.gl-health i.off{opacity:.14}
+"""

@@ -26,27 +26,30 @@ from __future__ import annotations
 
 import streamlit as st
 
-LIGHT = """
-  --base:#e9edf2;
-  --m1:rgba(120,170,210,.55); --m2:rgba(190,150,215,.40);
-  --m3:rgba(240,185,140,.45); --m4:rgba(130,205,195,.38);
-  --glass:rgba(255,255,255,.58); --glass-2:rgba(255,255,255,.80);
-  --edge:rgba(255,255,255,.80); --border:rgba(20,34,44,.12);
-  --ink:#152430; --muted:#5a7180; --faint:#8699a6;
-  --accent:#1c6a86; --accent-soft:rgba(28,106,134,.12);
-  --shadow:0 10px 34px rgba(14,26,36,.12);
-"""
+from . import glyphs, tokens
 
-DARK = """
-  --base:#0a1014;
-  --m1:rgba(40,95,125,.55); --m2:rgba(95,60,120,.42);
-  --m3:rgba(165,95,45,.45); --m4:rgba(30,110,100,.38);
-  --glass:rgba(26,36,44,.56); --glass-2:rgba(22,31,38,.86);
-  --edge:rgba(255,255,255,.12); --border:rgba(255,255,255,.11);
-  --ink:#e7eff4; --muted:#93a9b6; --faint:#6f8593;
-  --accent:#6ec2d8; --accent-soft:rgba(110,194,216,.14);
-  --shadow:0 10px 34px rgba(0,0,0,.42);
-"""
+
+def _vars(dark: bool) -> str:
+    """The shared palette, plus the aliases this stylesheet already used.
+
+    build_site.py and this file previously carried separate copies of the
+    palette and drifted: a restyle of the static pages left Streamlit
+    untouched, which looked exactly like the restyle not working. Both now
+    resolve through tokens.py, and the few names below are kept as aliases
+    so the existing selectors did not all have to be rewritten at once.
+    """
+    p = tokens.palette(dark)
+    extra = {
+        "glass": p["panel"],
+        "glass-2": p["bg"],
+        "border": p["line"],
+        "muted": p["mute"],
+        "edge": "transparent",
+        "shadow": "none",
+        "accent-soft": p["up_soft"],
+    }
+    return tokens.css_vars_compat(dark) + "".join(f"--{k}:{v};" for k, v in extra.items())
+
 
 CSS = """
 <style>
@@ -57,15 +60,9 @@ CSS = """
   color:var(--ink);
   isolation:isolate;
 }
-[data-testid="stAppViewContainer"]::before{
-  content:"";position:fixed;inset:-20%;z-index:-1;pointer-events:none;
-  filter:blur(70px) saturate(130%);
-  background:
-    radial-gradient(38% 42% at 12% 18%, var(--m1) 0%, transparent 70%),
-    radial-gradient(34% 38% at 86% 12%, var(--m2) 0%, transparent 70%),
-    radial-gradient(42% 46% at 78% 82%, var(--m3) 0%, transparent 72%),
-    radial-gradient(36% 40% at 22% 88%, var(--m4) 0%, transparent 70%);
-}
+/* No gradient mesh and no blur. A screener is read, not admired, and
+   backdrop-filter on a long scrolling table is the most expensive thing
+   a browser can be asked to do per frame. */
 [data-testid="stHeader"]{background:transparent}
 [data-testid="stMain"],[data-testid="stAppViewBlockContainer"]{
   background:transparent}
@@ -73,8 +70,6 @@ CSS = """
 /* Sidebar as a frosted panel. */
 [data-testid="stSidebar"]{
   background:var(--glass);
-  -webkit-backdrop-filter:blur(22px) saturate(150%);
-  backdrop-filter:blur(22px) saturate(150%);
   border-right:1px solid var(--border);
 }
 [data-testid="stSidebarContent"]{background:transparent}
@@ -82,10 +77,7 @@ CSS = """
 /* Metrics become the stat tiles from the static pages. */
 [data-testid="stMetric"]{
   background:var(--glass);
-  -webkit-backdrop-filter:blur(22px) saturate(150%);
-  backdrop-filter:blur(22px) saturate(150%);
-  border:1px solid var(--border);border-radius:16px;
-  box-shadow:var(--shadow),inset 0 1px 0 var(--edge);
+  border:1px solid var(--border);border-radius:10px;
   padding:14px 16px;
 }
 [data-testid="stMetricLabel"]{
@@ -106,10 +98,7 @@ CSS = """
 [data-testid="stNotification"],
 div[data-baseweb="notification"]{
   background:var(--glass);
-  -webkit-backdrop-filter:blur(22px) saturate(150%);
-  backdrop-filter:blur(22px) saturate(150%);
-  border:1px solid var(--border)!important;border-radius:16px!important;
-  box-shadow:var(--shadow),inset 0 1px 0 var(--edge);
+  border:1px solid var(--border)!important;border-radius:10px!important;
 }
 [data-testid="stExpander"] details{background:transparent;border:0}
 [data-testid="stExpander"] summary{color:var(--accent)}
@@ -147,6 +136,7 @@ hr{border-color:var(--border)}
 a{color:var(--accent)}
 @media (prefers-reduced-motion:reduce){*{animation:none!important;
   transition:none!important}}
+__GLYPHS__
 </style>
 """
 
@@ -172,5 +162,7 @@ def inject() -> None:
         base = str(st.get_option("theme.base") or "light").strip().lower()
     except Exception:
         base = "light"
-    palette = DARK if base == "dark" else LIGHT
-    st.markdown(CSS.replace("__PALETTE__", palette), unsafe_allow_html=True)
+    st.markdown(
+        CSS.replace("__PALETTE__", _vars(base == "dark"))
+           .replace("__GLYPHS__", glyphs.CSS),
+        unsafe_allow_html=True)

@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import json
+from finmodel.web import tokens as _tok
 import os
 import sys
 from datetime import datetime, timezone
@@ -39,21 +40,13 @@ PRICE_DERIVED = {
 COLUMNS = [
     ("ticker", "Ticker", "text"),
     ("name", "Company", "text"),
-    ("sector", "Sector", "text"),
-    ("fiscal_year", "FY", "int"),
-    ("sector_percentile", "Sector rank", "bar"),
-    ("health_score", "Health", "bar"),
-    ("revenue", "Revenue", "money"),
-    ("revenue_growth", "Growth", "pct"),
-    ("gross_margin", "Gross", "pct"),
-    ("operating_margin", "Op margin", "pct"),
-    ("fcf_margin", "FCF margin", "pct"),
-    ("roic", "ROIC", "pct"),
-    ("roe", "ROE", "pct"),
-    ("net_debt_to_ebitda", "ND/EBITDA", "x"),
-    ("current_ratio", "Current", "x"),
-    ("piotroski", "Piotroski", "int"),
-    ("altman", "Altman Z", "num"),
+    ("health_score", "Health", "health"),
+    ("revenue", "Revenue 5y \u00b7 $B", "sparkrev"),
+    ("fcf", "Free cash flow 5y", "sparkfcf"),
+    ("gross_margin", "Margins", "bullet"),
+    ("roic", "ROIC", "tbar"),
+    ("net_debt_to_ebitda", "Leverage", "marker"),
+    ("sector_percentile", "Sector rank", "pctl"),
 ]
 
 DISCLAIMER = (
@@ -113,6 +106,24 @@ def collect(db) -> dict:
     }
 
 
+from finmodel.web import glyphs as _glyphs
+
+_GLYPH_CSS = _glyphs.CSS + """
+.gcell{line-height:0;white-space:nowrap}
+.sv{font-weight:500;font-size:12px;font-variant-numeric:tabular-nums;
+  margin-left:8px;vertical-align:middle;line-height:1.4;display:inline-block}
+tr.ghead td{padding:0;border:0;border-bottom:1px solid var(--line);
+  background:var(--bg);position:sticky;top:31px;z-index:2;cursor:default}
+tr.ghead:hover td{background:var(--bg)}
+.gh{display:flex;align-items:center;gap:13px;padding:17px 11px 7px}
+.gname{font-size:11.5px;font-weight:650;letter-spacing:.01em}
+.gmeta{font-size:10.5px;color:var(--faint);font-variant-numeric:tabular-nums}
+.gright{margin-left:auto}
+.gbarwrap{width:62px;height:3px;border-radius:2px;background:var(--hair);
+  overflow:hidden}
+.gbar{display:block;height:3px;background:var(--up);border-radius:2px;opacity:.8}
+"""
+
 TEMPLATE = """<!doctype html>
 <html lang="en">
 <head>
@@ -124,54 +135,13 @@ TEMPLATE = """<!doctype html>
 /* Same design system as frontier.html: frosted panels over a fixed gradient
    mesh, cool and bright in light mode, warm and deep in dark. Every colour is
    a token so both themes are designed rather than inverted. */
-:root{
-  --base:#e9edf2;
-  --m1:rgba(120,170,210,.55); --m2:rgba(190,150,215,.40);
-  --m3:rgba(240,185,140,.45); --m4:rgba(130,205,195,.38);
-  --glass:rgba(255,255,255,.58); --glass-2:rgba(255,255,255,.88);
-  --edge:rgba(255,255,255,.80); --border:rgba(20,34,44,.12);
-  --ink:#152430; --muted:#5a7180; --faint:#8699a6;
-  --accent:#1c6a86; --accent-soft:rgba(28,106,134,.12);
-  --good:#2c7a5a; --bad:#a63f2e; --bar:rgba(28,106,134,.18);
-  --shadow:0 10px 34px rgba(14,26,36,.12);
-}
-@media (prefers-color-scheme:dark){
-  :root:not([data-theme="light"]){
-    --base:#0a1014;
-    --m1:rgba(40,95,125,.55); --m2:rgba(95,60,120,.42);
-    --m3:rgba(165,95,45,.45); --m4:rgba(30,110,100,.38);
-    --glass:rgba(26,36,44,.56); --glass-2:rgba(18,26,33,.92);
-    --edge:rgba(255,255,255,.12); --border:rgba(255,255,255,.11);
-    --ink:#e7eff4; --muted:#93a9b6; --faint:#6f8593;
-    --accent:#6ec2d8; --accent-soft:rgba(110,194,216,.14);
-    --good:#58bd8f; --bad:#e08d7b; --bar:rgba(110,194,216,.22);
-    --shadow:0 10px 34px rgba(0,0,0,.42);
-    color-scheme:dark;
-  }
-}
-:root[data-theme="dark"]{
-  --base:#0a1014;
-  --m1:rgba(40,95,125,.55); --m2:rgba(95,60,120,.42);
-  --m3:rgba(165,95,45,.45); --m4:rgba(30,110,100,.38);
-  --glass:rgba(26,36,44,.56); --glass-2:rgba(18,26,33,.92);
-  --edge:rgba(255,255,255,.12); --border:rgba(255,255,255,.11);
-  --ink:#e7eff4; --muted:#93a9b6; --faint:#6f8593;
-  --accent:#6ec2d8; --accent-soft:rgba(110,194,216,.14);
-  --good:#58bd8f; --bad:#e08d7b; --bar:rgba(110,194,216,.22);
-  --shadow:0 10px 34px rgba(0,0,0,.42);
-  color-scheme:dark;
-}
-*{box-sizing:border-box}
+:root{__LIGHT__}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){__DARK__}}
+:root[data-theme="dark"]{__DARK__}
+__GLYPHCSS__
 body{margin:0;background:var(--base);color:var(--ink);
   font:15px/1.5 ui-sans-serif,system-ui,-apple-system,"Segoe UI",Roboto,
   "Helvetica Neue",Arial,sans-serif;-webkit-text-size-adjust:100%}
-.mesh{position:fixed;inset:-20%;z-index:-1;pointer-events:none;
-  filter:blur(70px) saturate(130%);
-  background:
-    radial-gradient(38% 42% at 12% 18%, var(--m1) 0%, transparent 70%),
-    radial-gradient(34% 38% at 86% 12%, var(--m2) 0%, transparent 70%),
-    radial-gradient(42% 46% at 78% 82%, var(--m3) 0%, transparent 72%),
-    radial-gradient(36% 40% at 22% 88%, var(--m4) 0%, transparent 70%);}
 .glass,.scroll,.tools,header,.stat,dialog,footer{
   background:var(--glass);
   -webkit-backdrop-filter:blur(22px) saturate(150%);
@@ -262,7 +232,6 @@ summary{cursor:pointer;color:var(--accent)}
 </style>
 </head>
 <body>
-<div class="mesh" aria-hidden="true"></div>
 <div class="wrap">
 <header>
   <h1>__TITLE__</h1>
@@ -335,7 +304,90 @@ summary{cursor:pointer;color:var(--accent)}
 <script>
 const D = JSON.parse(document.getElementById('data').textContent);
 const COLS = D.columns, rowsEl = document.getElementById('rows');
-let sortKey = 'sector_percentile', sortAsc = false;
+const H = cik => (D.history[String(cik)] || []);
+function _pts(vs, w, h){ const lo=Math.min(...vs), hi=Math.max(...vs),
+  rng=(hi-lo)||1, st=w/(vs.length-1);
+  return vs.map((v,i)=>[i*st, h-1.5-(v-lo)/rng*(h-3)]); }
+function spark(cik, key, w=58, h=16){
+  const vs = H(cik).map(r=>r[key]).filter(v=>v!=null);
+  if (vs.length < 2) return '<span class="gl-na">·</span>';
+  const p=_pts(vs,w,h), d=p.map(a=>a[0].toFixed(1)+','+a[1].toFixed(1)).join(' ');
+  // direction over the WHOLE window, not the last step: one soft quarter at
+  // the end of a five-year climb is noise, and colouring by it would make
+  // the mark flip between filings without the business changing.
+  const cls = vs[vs.length-1] > vs[0] ? 'gl-up'
+            : vs[vs.length-1] < vs[0] ? 'gl-down' : 'gl-flat';
+  const area = p[0][0].toFixed(1)+','+h+' '+d+' '+p[p.length-1][0].toFixed(1)+','+h;
+  const [lx,ly]=p[p.length-1];
+  return '<svg class="gl '+cls+'" width="'+w+'" height="'+h+'" viewBox="0 0 '+w+' '+h+'">'
+    +'<polygon points="'+area+'" class="gl-fill"/>'
+    +'<polyline points="'+d+'" fill="none" stroke="currentColor" stroke-width="1.3" '
+    +'stroke-linejoin="round" stroke-linecap="round"/>'
+    +'<circle cx="'+lx.toFixed(1)+'" cy="'+ly.toFixed(1)+'" r="1.9" fill="currentColor"/></svg>';
+}
+function health(r){
+  const t = r.health_total, p = r.health_passed;
+  if (!t) return '<span class="gl-na">·</span>';
+  // Segments = APPLICABLE checks, so a bank shows five and a manufacturer
+  // twelve. Padding a bank to twelve empty slots would redraw the bug this
+  // project removed: it would look like seven failures.
+  const sc = p/t, cls = sc>=.8 ? '' : sc>=.5 ? 'gl-warn' : 'gl-down';
+  let out='';
+  for (let i=0;i<t;i++) out += '<i class="'+(i<p?'on':'off')+'"></i>';
+  return '<span class="gl-health '+cls+'" title="'+p+' of '+t+' applicable checks">'+out+'</span>';
+}
+function bullet(r, w=60){
+  const g=r.gross_margin; if (g==null) return '<span class="gl-na">·</span>';
+  const bw=v=>v==null?0:Math.max(0,Math.min(1,v))*w;
+  let x='<rect width="'+bw(g).toFixed(1)+'" height="9" rx="1" class="gl-l1"/>';
+  if (r.operating_margin>0) x+='<rect width="'+bw(r.operating_margin).toFixed(1)+'" height="9" rx="1" class="gl-l2"/>';
+  if (r.fcf_margin>0){ const bad = r.fcf_margin<.05 ? ' gl-down':'';
+    x+='<rect width="'+bw(r.fcf_margin).toFixed(1)+'" height="9" rx="1" class="gl-l3'+bad+'"/>'; }
+  return '<svg class="gl" width="'+w+'" height="9" viewBox="0 0 '+w+' 9">'+x+'</svg>';
+}
+function tbar(v, lo, hi, mark, w=52){
+  if (v==null) return '<span class="gl-na">·</span>';
+  const pos=x=>Math.max(0,Math.min(1,(x-lo)/(hi-lo)))*w;
+  // Only a miss takes colour. Colouring passes too put four green marks on
+  // every row, and a page that is 90% green has no signal left in green.
+  return '<svg class="gl '+(v>=mark?'':'gl-down')+'" width="'+w+'" height="11" viewBox="0 0 '+w+' 11">'
+    +'<line x1="0" y1="9.5" x2="'+w+'" y2="9.5" class="gl-track"/>'
+    +'<rect y="4" width="'+pos(v).toFixed(1)+'" height="5" rx="1" fill="currentColor"/>'
+    +'<line x1="'+pos(mark).toFixed(1)+'" y1="1.5" x2="'+pos(mark).toFixed(1)+'" y2="10.5" class="gl-tick"/></svg>';
+}
+function marker(v, lo, hi, mark, w=52){
+  if (v==null) return '<span class="gl-na">·</span>';
+  const pos=x=>Math.max(0,Math.min(1,(x-lo)/(hi-lo)))*w, bad = v>mark;
+  // A MARKER, not a filled bar. Leverage drawn as a growing bar reads as
+  // strength, because the ROIC column beside it uses length for quality.
+  return '<svg class="gl '+(bad?'gl-down':'')+'" width="'+w+'" height="11" viewBox="0 0 '+w+' 11">'
+    +'<line x1="0" y1="5.5" x2="'+w+'" y2="5.5" class="gl-track2"/>'
+    +'<line x1="'+pos(mark).toFixed(1)+'" y1="1" x2="'+pos(mark).toFixed(1)+'" y2="10" class="gl-tick"/>'
+    +'<circle cx="'+pos(v).toFixed(1)+'" cy="5.5" r="3" fill="currentColor"/>'
+    +(bad?'<circle cx="'+pos(v).toFixed(1)+'" cy="5.5" r="4.6" fill="none" stroke="currentColor" stroke-width="1" opacity=".5"/>':'')
+    +'</svg>';
+}
+function pctl(v, w=42){
+  if (v==null) return '<span class="gl-na">·</span>';
+  return '<svg class="gl" width="'+w+'" height="11" viewBox="0 0 '+w+' 11">'
+    +'<line x1="0" y1="5.5" x2="'+w+'" y2="5.5" class="gl-track2"/>'
+    +'<circle cx="'+(Math.max(0,Math.min(1,v))*w).toFixed(1)+'" cy="5.5" r="2.8" fill="currentColor"/></svg>';
+}
+function cell(r, k, kind){
+  switch (kind){
+    case 'health':   return health(r);
+    case 'sparkrev': return spark(r.cik,'revenue') +
+      (r.revenue==null?'':'<b class="sv">'+fmt.money(r.revenue)+'</b>');
+    case 'sparkfcf': return spark(r.cik,'fcf');
+    case 'bullet':   return bullet(r);
+    case 'tbar':     return tbar(r.roic, 0, .45, .08);
+    case 'marker':   return marker(r.net_debt_to_ebitda, -2, 5, 3);
+    case 'pctl':     return pctl(r.sector_percentile);
+    default:         return fmt[kind](r[k]);
+  }
+}
+
+let sortKey = 'sector_percentile', sortAsc = false, defaultSort = true;
 
 const fmt = {
   text: v => v == null ? '—' : String(v),
@@ -369,6 +421,7 @@ function header() {
   document.querySelectorAll('th').forEach(th => th.onclick = () => {
     const k = th.dataset.k;
     if (sortKey === k) sortAsc = !sortAsc; else { sortKey = k; sortAsc = false; }
+    defaultSort = false;
     render();
   });
 }
@@ -388,6 +441,20 @@ function filtered() {
   });
 }
 
+function esc(t){ const d = document.createElement('div'); d.textContent = t;
+  return d.innerHTML; }
+function sectorFilter(){ return document.getElementById('sector').value; }
+function rowHTML(r){
+  return '<tr data-cik="' + r.cik + '">' + COLS.map(([k, , kind]) => {
+    const v = r[k];
+    let cls = kind === 'text' && k === 'ticker' ? 'tick' : '';
+    if (kind === 'pct' && typeof v === 'number') cls += v < 0 ? ' neg' : '';
+    if (['health','sparkrev','sparkfcf','bullet','tbar','marker','pctl'].includes(kind))
+      cls += ' gcell';
+    return '<td class="' + cls + '">' + cell(r, k, kind) + '</td>';
+  }).join('') + '</tr>';
+}
+
 function render() {
   const rows = filtered().sort((a, b) => {
     const x = a[sortKey], y = b[sortKey];
@@ -403,15 +470,47 @@ function render() {
     th.classList.toggle('sorted', th.dataset.k === sortKey);
     th.classList.toggle('asc', th.dataset.k === sortKey && sortAsc);
   });
-  rowsEl.innerHTML = rows.map(r => '<tr data-cik="' + r.cik + '">' +
-    COLS.map(([k, , kind]) => {
-      const v = r[k];
-      let cls = kind === 'text' && k === 'ticker' ? 'tick' : '';
-      if (kind === 'pct' && typeof v === 'number')
-        cls += v < 0 ? ' neg' : '';
-      return `<td class="${cls}">${fmt[kind](v)}</td>`;
-    }).join('') + '</tr>').join('');
-  rowsEl.querySelectorAll('tr').forEach(tr =>
+  // Grouped by sector rather than served as one flat 490-row list. The
+  // group header is sticky, so scrolling deep into Industrials still says
+  // which sector you are in — without that a long list loses its place and
+  // the sector-relative percentile in the last column means nothing.
+  // Grouping is suppressed while a sector filter is active (there is only
+  // one group) or while sorting by anything but the default, since a sort
+  // across the whole table is the user asking NOT to have it partitioned.
+  // Grouped in the DEFAULT view only. Once the reader picks a column to
+  // sort by, they are asking to rank the whole index on that column, and
+  // partitioning it into eleven sectors would silently answer a different
+  // question. `defaultSort` tracks the untouched state rather than a
+  // specific key, so changing the landing sort later cannot quietly
+  // disable grouping the way hard-coding 'health_score' just did.
+  const grouped = !sectorFilter() && defaultSort;
+  let html = '';
+  if (!grouped) {
+    html = rows.map(rowHTML).join('');
+  } else {
+    const by = new Map();
+    rows.forEach(r => {
+      const s = r.sector || 'Unclassified';
+      if (!by.has(s)) by.set(s, []);
+      by.get(s).push(r);
+    });
+    [...by.entries()].sort((a, b) => b[1].length - a[1].length).forEach(([sec, rs]) => {
+      const pass = rs.filter(r => r.passes_screen).length;
+      const roics = rs.map(r => r.roic).filter(v => v != null).sort((a, b) => a - b);
+      const med = roics.length ? fmt.pct(roics[Math.floor(roics.length / 2)]) : '\u00b7';
+      html += '<tr class="ghead"><td colspan="' + COLS.length + '"><div class="gh">'
+        + '<span class="gname">' + esc(sec) + '</span>'
+        + '<span class="gmeta">' + rs.length + ' companies</span>'
+        + '<span class="gbarwrap"><span class="gbar" style="width:'
+        + (100 * pass / rs.length).toFixed(0) + '%"></span></span>'
+        + '<span class="gmeta">' + pass + ' pass</span>'
+        + '<span class="gmeta gright">median ROIC ' + med + '</span>'
+        + '</div></td></tr>';
+      html += rs.map(rowHTML).join('');
+    });
+  }
+  rowsEl.innerHTML = html;
+  rowsEl.querySelectorAll('tr[data-cik]').forEach(tr =>
     tr.onclick = () => detail(tr.dataset.cik));
 }
 
@@ -538,7 +637,10 @@ def build(db, title: str) -> str:
     payload = payload.replace("</", "<\\/")
     return (TEMPLATE
             .replace("__TITLE__", title)
-            .replace("__DATA__", payload))
+            .replace("__DATA__", payload)
+            .replace("__LIGHT__", _tok.css_vars_compat(False))
+            .replace("__DARK__", _tok.css_vars_compat(True))
+            .replace("__GLYPHCSS__", _GLYPH_CSS))
 
 
 def main() -> int:
