@@ -42,7 +42,13 @@ NO_RECOMMENDATION = (
     "hold recommendation, and none should be inferred."
 )
 
-SERVE_MARKET_DATA = os.environ.get("SERVE_MARKET_DATA", "false").lower() == "true"
+# This repository's owner turned the gate ON for a coursework deployment:
+# the data is public, the alternative was charts that never drew, and the
+# judgement about redistribution is theirs to make. The argument against is
+# unchanged and is set out in docs/PRICE_SETUP.md — a price series is
+# scraped vendor data and this repository is public. Set
+# SERVE_MARKET_DATA=false to put it back.
+SERVE_MARKET_DATA = os.environ.get("SERVE_MARKET_DATA", "true").lower() == "true"
 
 # Fields computed from a scraped price. Withheld unless SERVE_MARKET_DATA.
 PRICE_DERIVED_METRICS = {

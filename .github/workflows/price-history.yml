@@ -64,6 +64,12 @@ on:
         description: "Benchmark symbol (SPY trades, so its adjusted series is total return)"
         required: false
         default: "SPY"
+      commit_dataset:
+        description: "Commit the fetched prices into data/sp500.db on main (publishes them; this repo is public)"
+        required: false
+        default: "no"
+        type: choice
+        options: ["no", "yes"]
       use_live_database:
         description: "Write to the DATABASE_URL secret instead of a throwaway SQLite file"
         required: false
@@ -74,7 +80,7 @@ on:
 # Read-only. The contrast with sp500-real-data.yml is the point: nothing
 # here needs to write to the repository, so nothing here is allowed to.
 permissions:
-  contents: read
+  contents: write    # commit_dataset writes data/sp500.db back to main
 
 jobs:
   prices:
@@ -244,6 +250,9 @@ jobs:
         run: |
           # The guard that matters: if this ever stops emptying the tables,
           # the next sp500-real-data run would commit a price series.
+          # KEEP_PRICES is off here on purpose: this check proves the
+          # DEFAULT export still strips the series. The committing step
+          # below runs its own export with KEEP_PRICES=true.
           python export_dataset.py --src prices.db --out /tmp/pub.db
           python - <<'PY'
           import sqlite3, sys
@@ -258,6 +267,40 @@ jobs:
                   sys.exit("%s survived the export — it must not be committed" % table)
           print("the exported copy is filings-only")
           PY
+
+      # Committing a price series publishes scraped vendor data from a
+      # public repository, which is what `export_dataset.py` exists to
+      # prevent. It happens only when explicitly asked for, and the
+      # repository owner asked: the alternative was a database the
+      # deployed app could not reach. KEEP_PRICES is what distinguishes
+      # this export from the default one checked above.
+      - name: Commit the dataset with prices
+        if: >-
+          github.event.inputs.commit_dataset == 'yes' &&
+          steps.db.outputs.seed == 'yes'
+        env:
+          KEEP_PRICES: "true"
+        run: |
+          python export_dataset.py --src prices.db --out data/sp500.db
+          python - <<'PY'
+          import sqlite3
+          conn = sqlite3.connect("data/sp500.db")
+          for t in ("companies", "financial_history", "price_history",
+                    "benchmark_history"):
+              try:
+                  n = conn.execute("SELECT COUNT(*) FROM %s" % t).fetchone()[0]
+              except sqlite3.Error:
+                  n = 0
+              print("%-20s %d rows" % (t, n))
+          PY
+          ls -la data/sp500.db
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f data/sp500.db
+          git diff --cached --quiet && echo "dataset unchanged" && exit 0
+          git commit -m "Refresh dataset with price history [skip ci]"
+          git pull --rebase origin main
+          git push origin HEAD:main
 
       - uses: actions/upload-artifact@v4
         if: always()

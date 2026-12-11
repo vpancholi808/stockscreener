@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import argparse
 import shutil
+import os
 import sqlite3
 import sys
 from pathlib import Path
@@ -51,14 +52,26 @@ def export(src: Path, out: Path) -> dict:
               ("companies", "financial_history", "market_data",
                "sector_benchmarks", "price_history", "benchmark_history")}
 
-    # Everything sourced from the price feed goes. `price_history` and
-    # `benchmark_history` are the stored price SERIES — the same licensing
-    # position as market_data and, at weekly bars over five years of the
-    # index, a far larger thing to be redistributing by accident. The
-    # DELETEs are guarded because the tables are created on the write path
-    # only, so a database that has never had the price worker run against
-    # it does not have them.
-    for table in ("market_data", "price_history", "benchmark_history"):
+    # KEEP_PRICES (env, default false) keeps the price series in the
+    # exported dataset. It is off by default because this is a public
+    # repository and a price series is scraped vendor data — the position
+    # argued everywhere else in this project. It was turned on deliberately
+    # for a coursework deployment where the owner judged the trade-off
+    # differently: the alternative was a database the app could not reach,
+    # and therefore charts that never drew. Flipping it back is one
+    # environment variable and a re-export.
+    #
+    # `market_data` and the price-derived benchmarks go either way: those
+    # are per-company point-in-time vendor figures with no chart depending
+    # on them, so keeping them buys nothing.
+    #
+    # The DELETEs are guarded because the tables are created on the write
+    # path only, so a database that has never had the price worker run
+    # against it does not have them.
+    keep_prices = os.environ.get("KEEP_PRICES", "false").lower() == "true"
+    strip = (["market_data"] if keep_prices
+             else ["market_data", "price_history", "benchmark_history"])
+    for table in strip:
         try:
             cur.execute("DELETE FROM %s" % table)
         except sqlite3.Error:
@@ -69,7 +82,7 @@ def export(src: Path, out: Path) -> dict:
     conn.commit()
 
     after = {t: count(t) for t in before}
-    for table in ("market_data", "price_history", "benchmark_history"):
+    for table in strip:
         leftover = count(table)
         if leftover:
             raise SystemExit("%s still holds %d rows" % (table, leftover))
