@@ -5,19 +5,19 @@ caps, solvency floors and a minimum number of holdings. Where two caps
 conflict the position cap wins and the result says so.
 
 The layout is the approved one: a control bar, the strategy's own
-description, a five-tile KPI row, then two columns — the funnel and the
-holdings table on the left, sector exposure and weighted characteristics
-on the right. The markup comes from `finmodel.web.book` so a second
-surface cannot draw a different page, and it renders through
+description, a five-tile KPI row, then two columns — the holdings table on
+the left, sector exposure and weighted characteristics on the right. The
+markup comes from `finmodel.web.book` so a second surface cannot draw a
+different page, and it renders through
 st.markdown(unsafe_allow_html=True) — never st.html, which strips <svg>
 and would take the health marks with it.
 
-HOW THE UNIVERSE NARROWED
--------------------------
-`build_portfolio` has always returned `universe_size`, `rejected` and
-`eligible_size`; nothing showed them together. Eighteen names mean one
-thing out of a universe of twenty and another out of five hundred, and
-which filter did the cutting is the part a reader can act on.
+THE FUNNEL PANEL IS GONE
+------------------------
+"How the universe narrowed" was removed on request. `universe_size`,
+`rejected` and `eligible_size` are all still on the result object and
+`book.py` simply no longer draws them; nothing was taken out of the model,
+so a future panel or an API consumer still has the whole descent.
 """
 from __future__ import annotations
 
@@ -144,7 +144,7 @@ def md(body: str) -> None:
 
 def show_result(out: dict, max_position=None, max_sector=None,
                 capital: float = 0.0, slot: str = "build") -> None:
-    """The KPI row, the funnel and the two columns, as drawn.
+    """The KPI row and the two columns, as drawn.
 
     `max_position` and `max_sector` come from the risk profile and are what
     makes a bar amber: a weight sitting exactly on its cap is there because
@@ -186,13 +186,6 @@ def show_result(out: dict, max_position=None, max_sector=None,
     # the marker below — the same anchor the screener's rail uses.
     left, right = st.columns([1, 0.42], gap="medium")
     with left:
-        funnel = B.funnel_html(out.get("universe_size") or 0,
-                               out.get("rejected") or {},
-                               out.get("eligible_size") or 0, len(holdings))
-        if funnel:
-            md(D.card_html("How the universe narrowed",
-                           "every company the strategy removed, and why",
-                           funnel))
         md(D.card_html(
             "Holdings",
             "%d positions · allocation by %s"

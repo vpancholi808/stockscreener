@@ -618,18 +618,21 @@ same split rail.py uses. Tested by `test_ratio_sets.py`, offline.
   set membership and the `lower` flags — the parts that could silently
   diverge — are injected, not restated.
 
-## The Portfolio page: the funnel and the exposures (web/book.py)
+## The Portfolio page: the holdings table and the exposures (web/book.py)
 
 The approved layout: control bar, the strategy's own description, a
-five-tile KPI row, then the funnel and the holdings table beside sector
-exposure and weighted characteristics.
+five-tile KPI row, then the holdings table beside sector exposure and
+weighted characteristics.
 
-- **"How the universe narrowed" is the centrepiece.** `build_portfolio`
-  has always returned `universe_size`, `rejected` and `eligible_size` and
-  nothing displayed them together. Eighteen names mean one thing out of a
-  universe of twenty and another out of five hundred. Every bar is a
-  fraction of the ORIGINAL universe so the rows are comparable down the
-  column.
+- **There is no funnel panel, and the data behind one is still there.**
+  "How the universe narrowed" was removed on request. `build_portfolio`
+  still returns `universe_size`, `rejected` and `eligible_size` and
+  `PortfolioResult` still carries all three; `book.py` has no
+  `funnel_html` and the view draws no such card. Removing the rendering
+  and keeping the data is deliberate: the JSON API already serves those
+  three fields, so a panel elsewhere — or a caller of `build_portfolio` —
+  still has the whole descent. Do not reintroduce the panel, and do not
+  "tidy up" the now-unused fields on `PortfolioResult`.
 - **Amber means a constraint is binding**, on a position sitting exactly
   on the position cap and on a sector exactly on the sector cap. That is a
   different fact from "this is the largest holding", and it is the one a
