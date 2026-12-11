@@ -130,10 +130,55 @@ def normalize_download(raw: pd.DataFrame, tickers: Iterable[str],
     if isinstance(frame, pd.Series):
         frame = frame.to_frame(tickers[0] if len(tickers) == 1 else frame.name)
 
+    # A TRANSPOSED result is the failure mode to catch here, and it is the
+    # one a library upgrade produces: if the columns carry the dates and the
+    # index carries the symbols, `reindex(columns=tickers)` quietly returns a
+    # frame of the right shape and entirely NaN, every ticker then reads as a
+    # failed symbol, and the caller is told it requested bad tickers. yfinance
+    # 1.8 and pandas 3 are both major-version moves away from what this was
+    # written against, so the shape is checked rather than assumed.
+    if set(tickers) & set(map(str, frame.index.astype(str))) and not (
+            set(tickers) & set(map(str, frame.columns))):
+        raise ValueError(
+            "the price response looks transposed: the tickers %s are in the "
+            "INDEX and not the columns. yfinance changed its result shape; "
+            "fix normalize_download rather than letting every ticker read as "
+            "missing. Columns seen: %s"
+            % (sorted(set(tickers) & set(map(str, frame.index.astype(str))))[:4],
+               list(frame.columns)[:6]))
+
     frame = frame.reindex(columns=tickers)
     frame.index = pd.to_datetime(frame.index)
     frame.index.name = "Date"
     return frame.astype(float)
+
+
+def check_panel(prices: pd.DataFrame, tickers: Iterable[str],
+                field_name: str = "Close") -> None:
+    """Raise with something readable when a response parsed to nothing.
+
+    `download_prices` already raises when no frame came back at all, but a
+    library upgrade that moves the field name or the nesting order produces a
+    frame of the right SHAPE and no data — one column per requested ticker,
+    every cell NaN. Downstream that is indistinguishable from five delisted
+    symbols, and the error a reader gets is about their tickers.
+
+    This is the loud failure the first live run needs: the sandbox reaches
+    neither Yahoo nor SEC, so the shape handling cannot be exercised here and
+    a silent empty frame would be diagnosed from a screenshot of a blank
+    chart.
+    """
+    tickers = [str(t) for t in tickers]
+    if prices is None:
+        raise ValueError("no price frame was produced for %d ticker(s)"
+                         % len(tickers))
+    if prices.shape[1] == 0 or prices.notna().to_numpy().sum() == 0:
+        raise ValueError(
+            "the price response carried no usable %s for ANY of %d requested "
+            "ticker(s). Either every symbol failed, or yfinance moved the "
+            "field or the column nesting and normalize_download no longer "
+            "finds it. Requested: %s"
+            % (field_name, len(tickers), ", ".join(tickers[:8])))
 
 
 def drop_empty(prices: pd.DataFrame) -> tuple[pd.DataFrame, list[str]]:

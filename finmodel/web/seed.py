@@ -311,3 +311,93 @@ def seed_prices(db: Database | None = None, verbose: bool = True) -> int:
     if verbose:
         print("  demo prices + valuation for %d companies" % n)
     return n
+
+
+def seed_price_history(db: Database | None = None, weeks: int = 261,
+                       benchmark: str = "SPY", seed_value: int = 29,
+                       verbose: bool = True) -> dict:
+    """Weekly demo price series, so the price layer can be exercised offline.
+
+    These are GENERATED, like every other number `seed.py` produces, and
+    for the same reason: the development sandbox reaches neither SEC nor
+    Yahoo, and a price pipeline that can only be run on a GitHub runner
+    cannot be developed. They are a correlated random walk per name around
+    the demo price already stored, not a model of anything.
+
+    This is NOT the page falling back to a generated series. The Portfolio
+    page renders an empty state naming what it waits on when the table is
+    empty, and the only way a series gets here is somebody running the
+    demo seed on purpose. `export_dataset.py` empties the table, so a
+    generated series can never reach the committed dataset.
+
+    Every fifteenth holding is deliberately given a SHORT history, below
+    `series.MIN_OBSERVATIONS`, because the empty cell a short series
+    produces has no other way to be reached offline and a figure returned
+    on a stub instead would be invisible until it hit real data. The floor
+    is read from `series` rather than written down here, so raising it
+    cannot leave this fixture quietly above it.
+    """
+    import numpy as np
+    import pandas as pd
+
+    db = db or Database()
+    conn = db.connect()
+    cur = conn.cursor()
+    cur.execute("SELECT c.cik, c.ticker, m.price FROM companies c "
+                "LEFT JOIN market_data m ON m.cik = c.cik "
+                "WHERE c.ticker IS NOT NULL AND c.ticker <> '' "
+                "ORDER BY c.cik")
+    rows = db._rows_to_dicts(cur)
+    if not rows:
+        return {"rows": 0, "tickers": 0, "benchmark_rows": 0, "short": []}
+
+    rng = np.random.default_rng(seed_value)
+    weeks = max(int(weeks), 60)
+    end = pd.Timestamp.utcnow().tz_localize(None).normalize()
+    dates = pd.bdate_range(end=end, periods=weeks, freq="W-FRI")
+    stamps = [d.strftime("%Y-%m-%d") for d in dates]
+
+    # One market factor plus idiosyncratic noise, so the covariance the
+    # simulation estimates is not diagonal — a panel of independent walks
+    # would make every correlation zero and quietly flatter every
+    # diversification figure on the page.
+    market = rng.normal(0.0015, 0.021, weeks)
+    bench_path = 400.0 * np.exp(np.cumsum(market))
+    bench = [{"symbol": benchmark.upper(), "date": s,
+              "close": float(p), "adj_close": float(p)}
+             for s, p in zip(stamps, bench_path)]
+    bench_n = db.upsert_benchmark_prices(bench)
+
+    out: list[dict] = []
+    short: list[str] = []
+    for i, r in enumerate(rows):
+        base = r.get("price")
+        try:
+            base = float(base)
+        except (TypeError, ValueError):
+            base = None
+        if not base or base <= 0:
+            base = 50.0 + 150.0 * rng.random()
+        beta = 0.6 + 1.0 * rng.random()
+        idio = rng.normal(0.0, 0.018 + 0.02 * rng.random(), weeks)
+        path = base * np.exp(np.cumsum(beta * market + idio))
+        # Every fifteenth name lists part-way through the window, which is
+        # what a spin-out or a recent IPO looks like in this table. Short
+        # enough to land BELOW series.MIN_OBSERVATIONS, so the page's empty
+        # cell is actually reached — read from there rather than written
+        # down, so raising the floor cannot leave this above it.
+        start = 0
+        if i % 15 == 7:
+            from .series import MIN_OBSERVATIONS
+            start = max(0, weeks - max(8, MIN_OBSERVATIONS // 2))
+            short.append(str(r["ticker"]).upper())
+        for s, p in zip(stamps[start:], path[start:]):
+            out.append({"cik": int(r["cik"]), "date": s, "close": float(p),
+                        "adj_close": float(p), "volume": None})
+
+    n = db.upsert_prices(out)
+    if verbose:
+        print("  demo price history: %d rows for %d tickers, %s %d rows"
+              % (n, len(rows), benchmark, bench_n))
+    return {"rows": n, "tickers": len(rows), "benchmark_rows": bench_n,
+            "short": short}

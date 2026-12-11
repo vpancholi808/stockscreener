@@ -110,6 +110,39 @@ CREATE TABLE IF NOT EXISTS runs (
 );
 """
 
+# The price layer. Mirrors the block below the WRITE-PATH-ONLY marker in
+# schema.sql, and is executed by `ensure_price_tables` only — never by
+# `init_schema`. `CREATE TABLE IF NOT EXISTS` is a no-op on a table that
+# exists and a WRITE on one that does not, and the app opens the committed
+# data/sp500.db on every start: creating these there because somebody looked
+# at a page would rewrite a file in the repository. Same rule, same reason as
+# `ensure_history_columns` (see CLAUDE.md).
+#
+# `date` is ISO text, like `period_end` on financial_history, because SQLite
+# has no date type and lexicographic order on yyyy-mm-dd is chronological on
+# both backends.
+PRICE_DDL = """
+CREATE TABLE IF NOT EXISTS price_history (
+    cik INTEGER NOT NULL, date TEXT NOT NULL,
+    close REAL, adj_close REAL, volume REAL,
+    PRIMARY KEY (cik, date)
+);
+CREATE INDEX IF NOT EXISTS price_history_date_idx ON price_history (date);
+-- An index is not a filer: no CIK, no `companies` row, so it gets its own
+-- table rather than a sentinel CIK the joins would have to exclude.
+CREATE TABLE IF NOT EXISTS benchmark_history (
+    symbol TEXT NOT NULL, date TEXT NOT NULL,
+    close REAL, adj_close REAL,
+    PRIMARY KEY (symbol, date)
+);
+CREATE INDEX IF NOT EXISTS benchmark_history_date_idx
+    ON benchmark_history (date);
+"""
+
+# The marker that splits schema.sql into the part init_schema runs and the
+# part only ensure_price_tables runs.
+WRITE_PATH_MARKER = "-- >>> WRITE PATH ONLY"
+
 COMPANY_COLS = [
     "cik", "ticker", "name", "sector", "fiscal_year",
     "health_passed", "health_total", "health_score",
@@ -156,6 +189,9 @@ HISTORY_COLS = [
 # file in the repository.
 HISTORY_ADDED_COLS = (("period_end", "TEXT"), ("filed_date", "TEXT"))
 
+PRICE_COLS = ["cik", "date", "close", "adj_close", "volume"]
+BENCHMARK_HISTORY_COLS = ["symbol", "date", "close", "adj_close"]
+
 # Columns a client is allowed to sort or filter on. Whitelisted because these
 # names are interpolated into SQL; never let a request supply a raw column.
 SORTABLE = {
@@ -197,6 +233,7 @@ class Database:
     _conn: Any = None
     is_postgres: bool = False
     _history_checked: bool = False
+    _price_checked: bool = False
 
     def __post_init__(self):
         self.url = self.url or os.environ.get("DATABASE_URL") or _default_url()
@@ -227,11 +264,22 @@ class Database:
         """Parameter placeholder for this backend."""
         return "%s" if self.is_postgres else "?"
 
+    def _schema_parts(self) -> tuple[str, str]:
+        """schema.sql split on WRITE_PATH_MARKER: (init DDL, write-path DDL).
+
+        Keeping both halves in one file keeps the Postgres DDL in one place
+        while letting `init_schema` run only the part that is safe to run on
+        a database the app merely reads.
+        """
+        text = (Path(__file__).parent / "schema.sql").read_text()
+        head, _, tail = text.partition(WRITE_PATH_MARKER)
+        return head, tail
+
     def init_schema(self):
         conn = self.connect()
         cur = conn.cursor()
         if self.is_postgres:
-            ddl = (Path(__file__).parent / "schema.sql").read_text()
+            ddl = self._schema_parts()[0]
             # pg_trgm may be unavailable on a managed instance without
             # superuser; the index is an optimisation, not a requirement.
             try:
@@ -284,6 +332,38 @@ class Database:
             return added
         return added
 
+    def ensure_price_tables(self) -> bool:
+        """Create `price_history` and `benchmark_history` if they are absent.
+
+        WRITE PATH ONLY, for the reason stated on PRICE_DDL and in CLAUDE.md:
+        `init_schema` runs on every app start against the committed
+        data/sp500.db, and creating a table there is a write to a file in the
+        repository. The loader calls this once per process before its first
+        insert.
+
+        Returns True when the tables are present afterwards. Never raises: a
+        backend that refuses the DDL leaves the caller to fail on the insert,
+        which says more than a migration error would.
+        """
+        try:
+            conn = self.connect()
+            cur = conn.cursor()
+            if self.is_postgres:
+                ddl = self._schema_parts()[1]
+                # The marker line itself is a comment; everything after it is
+                # the price DDL. Nothing to strip.
+                cur.execute(ddl)
+            else:
+                cur.executescript(PRICE_DDL)
+            conn.commit()
+            return True
+        except Exception:
+            try:
+                self.connect().rollback()
+            except Exception:
+                pass
+            return False
+
     # ---- writes ----------------------------------------------------------
     def upsert_companies(self, rows: list[dict]):
         if not rows:
@@ -329,6 +409,152 @@ class Database:
         conn.cursor().executemany(sql, data)
         conn.commit()
         return len(data)
+
+    def upsert_prices(self, rows: list[dict]):
+        """Write daily/weekly closes. `rows` carry PRICE_COLS.
+
+        Idempotent on (cik, date), so a re-run over an overlapping window
+        replaces what it covers rather than duplicating it — which matters
+        because Yahoo restates history retroactively (see data/yahoo.py) and
+        the newer vintage is the one to keep.
+        """
+        if not rows:
+            return 0
+        conn = self.connect()
+        if not self._price_checked:
+            self._price_checked = True
+            self.ensure_price_tables()
+        cols = PRICE_COLS
+        marks = ",".join([self.ph] * len(cols))
+        updates = ",".join("%s=EXCLUDED.%s" % (c, c) for c in cols[2:])
+        if self.is_postgres:
+            sql = ("INSERT INTO price_history (%s) VALUES (%s) "
+                   "ON CONFLICT (cik, date) DO UPDATE SET %s"
+                   % (",".join(cols), marks, updates))
+        else:
+            sql = ("INSERT INTO price_history (%s) VALUES (%s) "
+                   "ON CONFLICT (cik, date) DO UPDATE SET %s"
+                   % (",".join(cols), marks,
+                      updates.replace("EXCLUDED.", "excluded.")))
+        data = [tuple(_clean(r.get(c)) for c in cols) for r in rows]
+        conn.cursor().executemany(sql, data)
+        conn.commit()
+        return len(data)
+
+    def upsert_benchmark_prices(self, rows: list[dict]):
+        """Write the benchmark series. `rows` carry BENCHMARK_HISTORY_COLS."""
+        if not rows:
+            return 0
+        conn = self.connect()
+        if not self._price_checked:
+            self._price_checked = True
+            self.ensure_price_tables()
+        cols = BENCHMARK_HISTORY_COLS
+        marks = ",".join([self.ph] * len(cols))
+        updates = ",".join("%s=EXCLUDED.%s" % (c, c) for c in cols[2:])
+        if self.is_postgres:
+            sql = ("INSERT INTO benchmark_history (%s) VALUES (%s) "
+                   "ON CONFLICT (symbol, date) DO UPDATE SET %s"
+                   % (",".join(cols), marks, updates))
+        else:
+            sql = ("INSERT INTO benchmark_history (%s) VALUES (%s) "
+                   "ON CONFLICT (symbol, date) DO UPDATE SET %s"
+                   % (",".join(cols), marks,
+                      updates.replace("EXCLUDED.", "excluded.")))
+        data = [tuple(_clean(r.get(c)) for c in cols) for r in rows]
+        conn.cursor().executemany(sql, data)
+        conn.commit()
+        return len(data)
+
+    def price_rows(self, tickers: Optional[list[str]] = None,
+                   start: Optional[str] = None) -> list[dict]:
+        """One row per ticker per date: ticker, date, adj_close, close.
+
+        Joined to `companies` so the caller works in tickers and never has to
+        carry a CIK map. Ordered by date so a panel can be built without a
+        sort.
+
+        Returns [] when the table is absent, which is the same rule
+        `filing_period_rows` follows and for the same reason: a dataset
+        written before the table existed must produce an honest empty panel
+        rather than a traceback on the page.
+        """
+        try:
+            conn = self.connect()
+            cur = conn.cursor()
+            sql = ("SELECT c.ticker AS ticker, p.date AS date, "
+                   "p.adj_close AS adj_close, p.close AS close "
+                   "FROM price_history p JOIN companies c ON c.cik = p.cik")
+            params: list = []
+            where = []
+            if tickers:
+                marks = ",".join([self.ph] * len(tickers))
+                where.append("UPPER(c.ticker) IN (%s)" % marks)
+                params += [str(t).upper() for t in tickers]
+            if start:
+                where.append("p.date >= %s" % self.ph)
+                params.append(str(start))
+            if where:
+                sql += " WHERE " + " AND ".join(where)
+            cur.execute(sql + " ORDER BY p.date, c.ticker", params)
+            return self._rows_to_dicts(cur)
+        except Exception:
+            return []
+
+    def benchmark_rows(self, symbol: Optional[str] = None,
+                       start: Optional[str] = None) -> list[dict]:
+        """The benchmark series: symbol, date, adj_close, close. [] if absent.
+
+        With no `symbol` it returns whichever one the table holds the most
+        observations for, so a caller does not have to know which index the
+        worker loaded.
+        """
+        try:
+            conn = self.connect()
+            cur = conn.cursor()
+            if not symbol:
+                cur.execute("SELECT symbol, COUNT(*) AS n FROM benchmark_history "
+                            "GROUP BY symbol ORDER BY n DESC")
+                found = self._rows_to_dicts(cur)
+                if not found:
+                    return []
+                symbol = found[0]["symbol"]
+            sql = ("SELECT symbol, date, adj_close, close FROM benchmark_history "
+                   "WHERE symbol = %s" % self.ph)
+            params: list = [symbol]
+            if start:
+                sql += " AND date >= %s" % self.ph
+                params.append(str(start))
+            cur.execute(sql + " ORDER BY date", params)
+            return self._rows_to_dicts(cur)
+        except Exception:
+            return []
+
+    def price_coverage(self) -> dict:
+        """What the price layer actually holds — the empty state's evidence.
+
+        {"tickers": n, "observations": n, "first": iso, "last": iso,
+         "benchmarks": [symbol, ...]}. Zeroes and an empty list when the
+        tables are absent, so a caller can say "no rows" and name the
+        provider rather than guessing why a chart is blank.
+        """
+        out = {"tickers": 0, "observations": 0, "first": None, "last": None,
+               "benchmarks": []}
+        try:
+            conn = self.connect()
+            cur = conn.cursor()
+            cur.execute("SELECT COUNT(DISTINCT cik) AS tickers, "
+                        "COUNT(*) AS observations, MIN(date) AS first, "
+                        "MAX(date) AS last FROM price_history")
+            out.update(self._rows_to_dicts(cur)[0])
+            cur.execute("SELECT symbol, COUNT(*) AS n FROM benchmark_history "
+                        "GROUP BY symbol ORDER BY n DESC")
+            out["benchmarks"] = [r["symbol"] for r in self._rows_to_dicts(cur)]
+        except Exception:
+            return out
+        out["tickers"] = int(out.get("tickers") or 0)
+        out["observations"] = int(out.get("observations") or 0)
+        return out
 
     def upsert_market(self, rows: list[dict]):
         """Write market data, touching only the columns actually supplied.

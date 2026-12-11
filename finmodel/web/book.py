@@ -7,10 +7,10 @@ draws it, so a second surface cannot end up drawing a different page.
 THERE IS NO FUNNEL PANEL
 ------------------------
 `build_portfolio` still returns `universe_size`, `rejected` and
-`eligible_size`, and `PortfolioResult` still carries all three — the data
-was never the problem. The "How the universe narrowed" panel that drew
-them was removed on request; nothing here renders it, and a caller that
-wants the descent has the numbers on the result object.
+`eligible_size`, and `PortfolioResult` keeps all three — the data was
+never the problem. The "How the universe narrowed" panel that drew them
+was removed on request; nothing here renders it, and a caller that wants
+the descent has the numbers on the result object.
 
 TWO COLOURS THAT CARRY MEANING, AND NOT A THIRD
 -----------------------------------------------
@@ -74,24 +74,46 @@ def _money0(v: Any) -> str:
 
 # ------------------------------------------------------------------ pieces
 def kpi_html(items: Sequence[tuple[str, str, str, bool]]) -> str:
-    """Five tiles: (label, value, sub, on-a-cap)."""
+    """The KPI row: (label, value, sub, on-a-cap) per tile.
+
+    The column count comes from the number of tiles rather than being
+    fixed at five, because the row gains an expected-return tile when a
+    price series is available and loses it when one is not. A fixed
+    five-column grid would leave a sixth tile wrapping onto a second row
+    of its own, which reads as a second section.
+    """
+    items = list(items)
     cells = "".join(
         '<div class="k"><div class="k-l">%s</div><div class="k-v">%s</div>'
         '<div class="k-s%s">%s</div></div>'
         % (html.escape(lab), html.escape(val), " cap" if cap else "",
            html.escape(sub))
         for lab, val, sub, cap in items)
-    return '<div class="bk-kpi">%s</div>' % cells
+    return ('<div class="bk-kpi" data-tiles="%d" '
+            'style="grid-template-columns:repeat(%d,minmax(0,1fr))">%s</div>'
+            % (len(items), max(len(items), 1), cells))
 
 
 def holdings_html(holdings: Sequence[dict], max_position: Optional[float],
-                  capital: Optional[float] = None) -> str:
+                  capital: Optional[float] = None,
+                  series: Optional[dict] = None) -> str:
     """One row per position: weight bar, share, amount, health, ROIC, FCF.
 
     The amount column is weight times the capital the reader entered. It
     needs no new data and it is the question every weight column raises.
     It is omitted entirely when no capital is set rather than printed as
     zero.
+
+    `series` is {TICKER: {"annual_return": r, "volatility": s, ...}} from
+    `web.series.holding_stats`, and adds a Return and a Volatility column.
+    Passing None omits both columns entirely — that is the licence gate and
+    the no-data case, which are different from a column of blanks.
+
+    A holding whose stored price history is shorter than the window has no
+    entry (or carries None), and gets an EMPTY cell. Not a zero, which is a
+    different claim, and not a figure computed on a stub: filing coverage
+    is not price coverage, so a company with five filed years can have
+    three months of trading.
     """
     rows = list(holdings or ())
     if not rows:
@@ -100,18 +122,25 @@ def holdings_html(holdings: Sequence[dict], max_position: Optional[float],
     top = max(weights) or 1.0
     cap = D._num(max_position)
     money = D._num(capital)
+    stats = series if series is not None else None
 
     body = ""
     for h, w in zip(rows, weights):
         at_cap = cap is not None and abs(w - cap) < CAP_EPS
         amount = ('<td class="n">%s</td>' % _money0(w * money)) if money else ""
+        perf = ""
+        if stats is not None:
+            s = stats.get(str(h.get("ticker") or "").upper()) or {}
+            perf = ('<td class="n">%s</td><td class="n">%s</td>'
+                    % (D._pct(s.get("annual_return")),
+                       D._pct(s.get("volatility"))))
         body += (
             '<tr><td class="tk">%s</td><td class="nm">%s</td>'
             '<td class="sc">%s</td>'
             '<td class="wt"><div class="wt-t"><span class="%s" '
             'style="width:%.1f%%"></span></div></td>'
             '<td class="n">%s</td>%s<td class="bk-h">%s</td>'
-            '<td class="n">%s</td><td class="n">%s</td></tr>'
+            '<td class="n">%s</td><td class="n">%s</td>%s</tr>'
             % (html.escape(str(h.get("ticker") or "")),
                html.escape(str(h.get("name") or "")),
                html.escape(str(h.get("sector") or "")),
@@ -119,12 +148,14 @@ def holdings_html(holdings: Sequence[dict], max_position: Optional[float],
                D._pct(w, 2), amount,
                G.health(h.get("health_passed"), h.get("health_total"),
                         T.band(_band(h))),
-               D._pct(h.get("roic")), D._pct(h.get("fcf_margin"))))
+               D._pct(h.get("roic")), D._pct(h.get("fcf_margin")), perf))
 
     head = ('<tr><th></th><th>Company</th><th>Sector</th><th>Weight</th>'
             '<th class="n">%%</th>%s<th>Health</th><th class="n">ROIC</th>'
-            '<th class="n">FCF margin</th></tr>'
-            % ('<th class="n">Amount</th>' if money else ""))
+            '<th class="n">FCF margin</th>%s</tr>'
+            % ('<th class="n">Amount</th>' if money else "",
+               ('<th class="n">Return</th><th class="n">Volatility</th>'
+                if stats is not None else "")))
     # The cells cannot wrap — a ticker, a weight and an amount broken over
     # two lines stop the column being scannable — so the table is wider
     # than its column at narrow widths and the wrapper scrolls. Without
@@ -195,6 +226,8 @@ def weighted_html(metrics: dict) -> tuple[str, str]:
 # are quantity, not direction; `--warn` is reserved for a binding cap,
 # which is the one thing on this page a reader has to notice.
 CSS = """
+/* The inline grid-template-columns from kpi_html wins; this is the
+   fallback for markup written before the tile count travelled with it. */
 .bk-kpi{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:1px;
   background:var(--line);border:1px solid var(--line);border-radius:10px;
   overflow:hidden;margin:0 0 18px;font-size:13px;line-height:1.45}
@@ -253,6 +286,8 @@ table.bk-t .bk-h .gl-health i{width:5px;height:11px}
   background:var(--down-soft);opacity:.95}
 .bk-note{margin-top:22px;font-size:11px;color:var(--faint);line-height:1.7}
 @media (max-width:860px){
-  .bk-kpi{grid-template-columns:repeat(2,minmax(0,1fr))}
+  /* !important, because kpi_html sets the column count inline so the row
+     can be five tiles or six. The narrow layout still wins. */
+  .bk-kpi{grid-template-columns:repeat(2,minmax(0,1fr))!important}
 }
 """

@@ -35,6 +35,26 @@ third-party component is being added for it, so `SessionLists` keeps the
 same three calls over `st.session_state`. Per session rather than per
 browser — it is lost on reload, and the panel says which store it is on.
 
+WEIGHTS, AND WHY THE STORED SHAPE CHANGED
+-----------------------------------------
+The Portfolio page builds a complete book with weights, and those holdings
+have to be able to land here. A list of bare ticker strings cannot carry a
+weight, so an entry is now `[TICKER, weight]` and `weight` may be null for
+a ticker somebody typed by hand, which has no weight and must not be given
+one. A legacy entry that is a plain string reads as exactly that.
+
+What did NOT change is the contract every existing caller uses: `list()`
+still returns tickers and nothing else, so the panels, the renderers and
+`rows_for` are unaffected by the shape. `weights()` is the new read and
+`replace()` the new bulk write — one call, because a built portfolio
+arrives as a set and adding it a ticker at a time would hit the cap
+part-way through and leave half a book stored.
+
+The Weight column comes from `COLUMNS`, which both renderers are built
+from, so it appears on both surfaces or neither. The browser store reads
+the pair shape for the same reason: a list written on one surface has to
+be readable on the other.
+
 THE PANELS CARRY NO VERDICT
 ---------------------------
 Same rule as research.py and the market summary: these show the filed
@@ -86,8 +106,15 @@ TITLES = {PORTFOLIO: "Portfolio", WATCHLIST: "Watchlist"}
 # (field, label, kind) and `kind` decides the formatter and whether the
 # reading takes direction colour. Growth does; a margin does not, because a
 # level is not a direction.
+# `_weight` is not a column of `companies`: it is the stored weight, merged
+# onto a copy of the company row by `rows_for` on this surface and by
+# `railRender` on the other. A hand-typed ticker has no weight and gets an
+# empty cell, which is the same rule every other absent reading follows —
+# not a zero, which would claim a position of nothing.
+WEIGHT_FIELD = "_weight"
 COLUMNS = {
-    PORTFOLIO: (("fcf_margin", "FCF", "pct"), ("roic", "ROIC", "pct")),
+    PORTFOLIO: ((WEIGHT_FIELD, "Wt", "pct"), ("fcf_margin", "FCF", "pct"),
+                ("roic", "ROIC", "pct")),
     WATCHLIST: (("fcf_margin", "FCF", "pct"), ("revenue_growth", "Rev gr.", "signed")),
 }
 
@@ -112,12 +139,49 @@ def normalise(ticker: Any) -> str:
     return str(ticker or "").strip().upper()
 
 
+def _weight_of(v: Any) -> Optional[float]:
+    """A stored weight, or None. NaN is absent, never zero."""
+    if v is None:
+        return None
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return None if f != f else f
+
+
+def parse_entries(got: Any) -> list[tuple[str, Optional[float]]]:
+    """Stored entries -> [(TICKER, weight|None)], tolerating both shapes.
+
+    `[["AAA", 0.12], ["BBB", null]]` is what is written now, and `["AAA",
+    "BBB"]` is what an older session or an older browser store holds. Both
+    read, because a list already in somebody's browser must not be thrown
+    away by a shape change — and a plain string genuinely has no weight,
+    so it keeps None rather than being given one.
+    """
+    out: list[tuple[str, Optional[float]]] = []
+    seen: set[str] = set()
+    for item in (got or ()):
+        if isinstance(item, (list, tuple)):
+            ticker = normalise(item[0] if len(item) else "")
+            weight = _weight_of(item[1] if len(item) > 1 else None)
+        elif isinstance(item, dict):
+            ticker = normalise(item.get("ticker"))
+            weight = _weight_of(item.get("weight"))
+        else:
+            ticker, weight = normalise(item), None
+        if ticker and ticker not in seen:
+            seen.add(ticker)
+            out.append((ticker, weight))
+    return out
+
+
 class SessionLists:
     """The `list / add / remove` interface over `st.session_state`.
 
-    The Streamlit half of the storage decision. Same three calls as the
-    browser store in RAIL_JS, so `rows_html` below serves both and neither
-    panel knows which one it is sitting on.
+    The Streamlit half of the storage decision. Same calls as the browser
+    store in RAIL_JS, so `rows_html` below serves both and neither panel
+    knows which one it is sitting on.
 
     `known` is the set of tickers in the loaded dataset. An unknown ticker
     is refused, not stored.
@@ -132,36 +196,94 @@ class SessionLists:
     def _key(self, kind: str) -> str:
         return "rail_%s" % kind
 
-    def list(self, kind: str) -> list[str]:
+    def _entries(self, kind: str) -> list[tuple[str, Optional[float]]]:
         try:
             got = self.state.get(self._key(kind)) or []
         except Exception:
             return []
-        return [normalise(t) for t in got if normalise(t)]
+        return parse_entries(got)
 
-    def add(self, kind: str, ticker: str) -> bool:
+    def _write(self, kind: str,
+               entries: Sequence[tuple[str, Optional[float]]]) -> bool:
+        try:
+            self.state[self._key(kind)] = [[t, w] for t, w in entries]
+        except Exception:
+            return False
+        return True
+
+    def list(self, kind: str) -> list[str]:
+        """The tickers, in stored order. The contract every caller uses."""
+        return [t for t, _w in self._entries(kind)]
+
+    def weights(self, kind: str) -> dict[str, float]:
+        """{TICKER: weight} for the entries that carry one."""
+        return {t: w for t, w in self._entries(kind) if w is not None}
+
+    def add(self, kind: str, ticker: str,
+            weight: Optional[float] = None) -> bool:
         t = normalise(ticker)
         if not t or (self.known and t not in self.known):
             return False
-        current = self.list(kind)
-        if t in current or len(current) >= self.max_tickers:
+        current = self._entries(kind)
+        if any(t == x for x, _ in current) or len(current) >= self.max_tickers:
             return False
-        try:
-            self.state[self._key(kind)] = current + [t]
-        except Exception:
-            return False
-        return True
+        return self._write(kind, current + [(t, _weight_of(weight))])
 
     def remove(self, kind: str, ticker: str) -> bool:
         t = normalise(ticker)
-        current = self.list(kind)
-        if t not in current:
+        current = self._entries(kind)
+        if not any(t == x for x, _ in current):
             return False
-        try:
-            self.state[self._key(kind)] = [x for x in current if x != t]
-        except Exception:
-            return False
-        return True
+        return self._write(kind, [(x, w) for x, w in current if x != t])
+
+    def replace(self, kind: str, items: Iterable) -> dict:
+        """Store a whole book at once, REPLACING what was there.
+
+        One call rather than a loop of `add`, because a built portfolio
+        arrives as a set: adding it a ticker at a time would refuse every
+        name past the cap and leave a truncated book stored under a
+        heading that says otherwise, and it would have to clear the
+        existing list first to make room, so a failure half-way would lose
+        what the reader had typed and store nothing in its place.
+
+        `items` are (ticker, weight) pairs or bare tickers. Unknown
+        tickers are dropped, for the reason `add` refuses them. The list
+        keeps its `max_tickers` cap — this is a rail beside a screener,
+        and the full book is on the page that built it — so the LARGEST
+        positions by weight survive and the count that did not is
+        returned, never silently discarded.
+
+        Returns {"stored": [...], "unknown": [...], "over_cap": n,
+                 "ok": bool}.
+        """
+        pairs: list[tuple[str, Optional[float]]] = []
+        unknown: list[str] = []
+        seen: set[str] = set()
+        for item in (items or ()):
+            if isinstance(item, (list, tuple)):
+                t, w = normalise(item[0] if len(item) else ""), \
+                    _weight_of(item[1] if len(item) > 1 else None)
+            elif isinstance(item, dict):
+                t, w = normalise(item.get("ticker")), \
+                    _weight_of(item.get("weight"))
+            else:
+                t, w = normalise(item), None
+            if not t or t in seen:
+                continue
+            seen.add(t)
+            if self.known and t not in self.known:
+                unknown.append(t)
+                continue
+            pairs.append((t, w))
+
+        # Largest first, so the cap keeps the positions that matter. A
+        # weightless entry sorts last rather than as zero.
+        pairs.sort(key=lambda p: (p[1] is None, -(p[1] or 0.0)))
+        over = max(0, len(pairs) - self.max_tickers)
+        kept = pairs[:self.max_tickers]
+        ok = self._write(kind, kept)
+        return {"stored": [t for t, _ in kept], "unknown": unknown,
+                "over_cap": over, "ok": bool(ok)}
 
 
 # ----------------------------------------------------------------- formatting
@@ -440,37 +562,59 @@ def rail_html(upcoming: str = "", rows: Optional[dict] = None,
 # what they show, which is the part that matters.
 RAIL_JS = """
 const RAIL_KEYS = __KEYS__, RAIL_COLS = __COLS__, RAIL_MAX = __MAX__;
+const RAIL_WEIGHT = __WEIGHT__;
 // Every read and write is wrapped: localStorage throws in a private window
 // and where site data is blocked, and returns null after a clear. All three
 // have to look like "no list yet", never like a broken panel.
+// An entry is [TICKER, weight] with a null weight for a hand-typed ticker,
+// and a bare string for anything written before the weight existed. Both
+// read: a list already in somebody's browser must survive the change, and
+// a typed ticker genuinely has no weight rather than a weight of zero.
 const Lists = {
-  list(kind){
+  entries(kind){
     try {
       const raw = localStorage.getItem(RAIL_KEYS[kind]);
       if (!raw) return [];
       const got = JSON.parse(raw);
-      return Array.isArray(got) ? got.map(t => String(t).toUpperCase()) : [];
+      if (!Array.isArray(got)) return [];
+      const out = [], seen = new Set();
+      for (const item of got){
+        const pair = Array.isArray(item) ? item : [item, null];
+        const t = String(pair[0] || '').trim().toUpperCase();
+        const w = Number(pair[1]);
+        if (!t || seen.has(t)) continue;
+        seen.add(t);
+        out.push([t, Number.isFinite(w) ? w : null]);
+      }
+      return out;
     } catch (e) { return []; }
+  },
+  list(kind){ return this.entries(kind).map(e => e[0]); },
+  weights(kind){
+    const out = {};
+    for (const [t, w] of this.entries(kind)) if (w !== null) out[t] = w;
+    return out;
   },
   _write(kind, arr){
     try { localStorage.setItem(RAIL_KEYS[kind], JSON.stringify(arr)); return true; }
     catch (e) { return false; }
   },
-  add(kind, ticker){
+  add(kind, ticker, weight){
     const t = String(ticker || '').trim().toUpperCase();
     // Only a ticker the page actually has data for. A stored ticker that
     // matches nothing renders a row of blank cells, which reads as missing
     // data rather than as a typo.
     if (!t || !RAIL_KNOWN.has(t)) return 'unknown';
-    const cur = this.list(kind);
-    if (cur.indexOf(t) >= 0) return 'duplicate';
+    const cur = this.entries(kind);
+    if (cur.some(e => e[0] === t)) return 'duplicate';
     if (cur.length >= RAIL_MAX) return 'full';
-    cur.push(t);
+    const w = Number(weight);
+    cur.push([t, Number.isFinite(w) ? w : null]);
     return this._write(kind, cur) ? 'ok' : 'nostore';
   },
   remove(kind, ticker){
     const t = String(ticker || '').trim().toUpperCase();
-    const cur = this.list(kind).filter(x => x !== t);
+    const cur = this.entries(kind).filter(e => e[0] !== t);
     return this._write(kind, cur) ? 'ok' : 'nostore';
   }
 };
@@ -490,8 +634,12 @@ function railPct(v){
   const f = railNum(v);
   return f === null ? '' : (f * 100).toFixed(1).replace('-', '\\u2212') + '%';
 }
-function railRow(kind, r){
+function railRow(kind, r, weight){
   let cells = '';
+  // The stored weight is merged onto a COPY: RAIL_BY_TICKER is shared with
+  // the table and every other panel on the page.
+  r = Object.assign({}, r);
+  r[RAIL_WEIGHT] = (weight === undefined ? null : weight);
   for (const [key, , kindof] of RAIL_COLS[kind]){
     const f = railNum(r[key]);
     let cls = 'n';
@@ -511,12 +659,13 @@ function railRender(kind){
   // Unknown tickers are dropped at render as well as at add, so a list
   // stored before a company left the dataset cannot draw a blank row.
   const tickers = Lists.list(kind).filter(t => RAIL_BY_TICKER.has(t));
+  const wts = Lists.weights(kind);
   const body = panel.querySelector('[data-rows="' + kind + '"]');
   const wrap = panel.querySelector('[data-table="' + kind + '"]');
   const empty = panel.querySelector('[data-empty="' + kind + '"]');
   const count = panel.querySelector('[data-count="' + kind + '"]');
   if (body) body.innerHTML = tickers.map(
-    t => railRow(kind, RAIL_BY_TICKER.get(t))).join('');
+    t => railRow(kind, RAIL_BY_TICKER.get(t), wts[t])).join('');
   if (wrap) wrap.style.display = tickers.length ? '' : 'none';
   if (empty) empty.style.display = tickers.length ? 'none' : '';
   if (count) count.textContent = tickers.length
@@ -576,7 +725,8 @@ def rail_js() -> str:
             .replace("__KEYS__", json.dumps(STORAGE_KEYS))
             .replace("__COLS__", json.dumps(
                 {k: [list(c) for c in v] for k, v in COLUMNS.items()}))
-            .replace("__MAX__", str(MAX_TICKERS)))
+            .replace("__MAX__", str(MAX_TICKERS))
+            .replace("__WEIGHT__", json.dumps(WEIGHT_FIELD)))
 
 
 # -------------------------------------------------------------- data access
@@ -621,11 +771,25 @@ def company_index(rows: Iterable[dict]) -> dict:
     return out
 
 
-def rows_for(index: dict, tickers: Sequence[str]) -> list[dict]:
+def rows_for(index: dict, tickers: Sequence[str],
+             weights: Optional[dict] = None) -> list[dict]:
     """Company rows for a stored list, skipping tickers the data has lost.
 
     A ticker that is no longer in the dataset is dropped rather than drawn
     as a row of blanks: a blank row reads as missing data about a company
     rather than as a company that is no longer there.
+
+    With `weights`, the stored weight is merged onto a COPY of each row
+    under `WEIGHT_FIELD`. A copy because `index` is the cached company
+    index shared with the table and every other panel, and writing a
+    per-list field into it would leak this list's weights into them.
     """
-    return [index[t] for t in (normalise(x) for x in tickers) if t in index]
+    found = [index[t] for t in (normalise(x) for x in tickers) if t in index]
+    if not weights:
+        return found
+    out = []
+    for row in found:
+        copy = dict(row)
+        copy[WEIGHT_FIELD] = weights.get(normalise(row.get("ticker")))
+        out.append(copy)
+    return out

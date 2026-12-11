@@ -1,0 +1,276 @@
+name: price history
+
+# Fetches a real adjusted price history from Yahoo into `price_history` and
+# `benchmark_history`, audits it, and reports what it found.
+#
+# WHY THIS EXISTS
+# ---------------
+# The development sandbox reaches neither SEC nor Yahoo, so every parse,
+# storage and computation path is tested offline against fixtures and this is
+# the only place the fetch itself runs. yfinance 1.8 and pandas 3 are both
+# major-version moves away from what `data/yahoo.py` was written against, and
+# the shape handling is the most likely thing to break — `yahoo.check_panel`
+# and the transposed-frame guard in `normalize_download` make that failure
+# loud here rather than a silently empty chart later.
+#
+# WHAT IT DELIBERATELY DOES NOT DO
+# --------------------------------
+# It does not commit, it does not push and it does not deploy Pages.
+# `sp500-real-data.yml` ends with `git add -f site/index.html data/sp500.db`,
+# a commit, `git push origin HEAD:main` and a Pages deploy. Copying that
+# ending here would be wrong twice over:
+#
+#   1. **Licensing.** A price series is scraped vendor data. SEC filings are
+#      US government work and public domain, which is the whole reason
+#      `data/sp500.db` can be committed at all, and `export_dataset.py` exists
+#      to strip the price layer out before it is. A workflow that committed
+#      `price_history` would be publishing the one thing the repository is
+#      careful never to redistribute — and at weekly bars over the index that
+#      is about six megabytes of it, versioned forever.
+#
+#   2. **Partial data.** This run loads prices only. It does not load filings,
+#      does not recompute benchmarks and does not rebuild the site. Committing
+#      `data/sp500.db` from it would replace the published filings dataset
+#      with whatever this run happened to have, and pushing a site built
+#      without the filings step would put a half-built page over the live one.
+#
+# So the filled database leaves as a build ARTIFACT, with the audit as a
+# second artifact and the counts in the job summary. To fill a real
+# deployment, set the DATABASE_URL secret to its Postgres URL and the pass
+# writes there directly — which is the path that was always intended: the
+# worker writes, the app reads, and nothing is fetched in a request.
+#
+# No secrets are written into this file. EDGAR_USER_AGENT and DATABASE_URL
+# are repository secrets and are referenced, never echoed.
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Constituents to load filings for first (0 = all ~503)"
+        required: false
+        default: "40"
+      interval:
+        description: "Bar size: 1wk (default, ~6MB for the index) or 1d (~31MB)"
+        required: false
+        default: "1wk"
+        type: choice
+        options: ["1wk", "1d"]
+      years:
+        description: "Years of history"
+        required: false
+        default: "5"
+      benchmark:
+        description: "Benchmark symbol (SPY trades, so its adjusted series is total return)"
+        required: false
+        default: "SPY"
+      use_live_database:
+        description: "Write to the DATABASE_URL secret instead of a throwaway SQLite file"
+        required: false
+        default: "no"
+        type: choice
+        options: ["no", "yes"]
+
+# Read-only. The contrast with sp500-real-data.yml is the point: nothing
+# here needs to write to the repository, so nothing here is allowed to.
+permissions:
+  contents: read
+
+jobs:
+  prices:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          python - <<'PY'
+          # The versions the fetch actually ran against, in the log. The
+          # shape handling in data/yahoo.py is version-sensitive and this is
+          # the first thing to look at when a run comes back empty.
+          import pandas, numpy
+          print("pandas  %s" % pandas.__version__)
+          print("numpy   %s" % numpy.__version__)
+          try:
+              import yfinance
+              print("yfinance %s" % yfinance.__version__)
+          except Exception as exc:
+              print("yfinance version unavailable: %s" % exc)
+          PY
+
+      - name: Pick the database
+        id: db
+        env:
+          LIVE: ${{ github.event.inputs.use_live_database || 'no' }}
+          SECRET_URL: ${{ secrets.DATABASE_URL }}
+        run: |
+          if [ "$LIVE" = "yes" ]; then
+            if [ -z "$SECRET_URL" ]; then
+              echo "::error::use_live_database=yes but the DATABASE_URL secret is not set."
+              exit 1
+            fi
+            # Written to the step output, not echoed: the value is a secret
+            # and GitHub masks it in logs, not in `echo`.
+            echo "url=$SECRET_URL" >> "$GITHUB_OUTPUT"
+            echo "seed=no" >> "$GITHUB_OUTPUT"
+            echo "Writing to the configured DATABASE_URL."
+          else
+            echo "url=sqlite:///prices.db" >> "$GITHUB_OUTPUT"
+            echo "seed=yes" >> "$GITHUB_OUTPUT"
+            echo "Writing to a throwaway SQLite file in the workspace."
+          fi
+
+      - name: Load the filings the prices attach to
+        if: steps.db.outputs.seed == 'yes'
+        env:
+          EDGAR_USER_AGENT: ${{ secrets.EDGAR_USER_AGENT }}
+          DATABASE_URL: ${{ steps.db.outputs.url }}
+          LIMIT: ${{ github.event.inputs.limit || '40' }}
+        run: |
+          if [ -z "$EDGAR_USER_AGENT" ]; then
+            echo "::error::EDGAR_USER_AGENT is not set. SEC blocks requests without a real name and email."
+            exit 1
+          fi
+          # price_history is keyed on CIK, so a company has to exist before
+          # its prices can. --no-prices and --no-profiles: this run is about
+          # the series, and the valuation pass is a second price fetch.
+          ARGS="--sp500 --no-prices --no-profiles"
+          [ "$LIMIT" != "0" ] && ARGS="$ARGS --limit $LIMIT"
+          echo "Running: python worker.py $ARGS"
+          time python worker.py $ARGS 2>&1 | tail -30
+
+      - name: Fetch the price history
+        env:
+          DATABASE_URL: ${{ steps.db.outputs.url }}
+          INTERVAL: ${{ github.event.inputs.interval || '1wk' }}
+          YEARS: ${{ github.event.inputs.years || '5' }}
+          BENCHMARK: ${{ github.event.inputs.benchmark || 'SPY' }}
+        run: |
+          time python worker.py --price-history \
+            --price-interval "$INTERVAL" \
+            --price-years "$YEARS" \
+            --benchmark "$BENCHMARK" 2>&1 | tail -40
+
+      - name: Audit and summarise
+        if: always()
+        env:
+          DATABASE_URL: ${{ steps.db.outputs.url }}
+          SERVE_MARKET_DATA: "true"
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import os
+          import pandas as pd
+          from finmodel.data import yahoo as Y
+          from finmodel.web import series as S
+          from finmodel.web.store import Database
+
+          db = Database()
+          cover = db.price_coverage()
+          print("## Price history\n")
+          print("| | |")
+          print("|---|---|")
+          print("| Tickers with a series | **%s** |" % cover["tickers"])
+          print("| Observations | **%s** |" % format(cover["observations"], ","))
+          print("| Range | %s to %s |" % (cover["first"] or "-",
+                                          cover["last"] or "-"))
+          print("| Benchmark(s) | %s |" % (", ".join(cover["benchmarks"]) or "none"))
+
+          if not cover["observations"]:
+              print("\n**No rows were stored.** The most likely cause is a "
+                    "yfinance response shape `data/yahoo.normalize_download` "
+                    "no longer recognises; `check_panel` raises on that, so "
+                    "look for its message in the fetch step rather than "
+                    "assuming the symbols failed.")
+              raise SystemExit(0)
+
+          panel = S.panel_from_rows(db.price_rows())
+          stats = S.holding_stats(panel)
+          short = [t for t, s in stats.items() if s["volatility"] is None]
+          print("| Series too short to measure | %d |" % len(short))
+
+          # The audit, because no moment should be trusted before it. A real
+          # crash is not undone the next day; a mis-adjusted price is, almost
+          # exactly, which is why `reversal` is the flag that matters.
+          flags = Y.audit_prices(panel)
+          print("| Audit flags | **%d** |" % len(flags))
+          if not flags.empty:
+              counts = flags["flags"].str.get_dummies(sep=",").sum()
+              print("\n### Audit flags by kind\n")
+              print("| Flag | Count |")
+              print("|---|---|")
+              for name, n in counts.sort_values(ascending=False).items():
+                  print("| %s | %d |" % (name, n))
+              worst = flags.groupby("ticker").size().sort_values(ascending=False)
+              print("\nMost flagged: %s\n" % ", ".join(
+                  "%s (%d)" % (t, n) for t, n in worst.head(10).items()))
+              flags.to_csv("price-audit.csv", index=False)
+
+          print("\n### Longest and shortest series\n")
+          lengths = sorted(((s["observations"], t) for t, s in stats.items()),
+                           reverse=True)
+          print("| Ticker | Bars | First | Last | Return p.a. | Volatility |")
+          print("|---|---|---|---|---|---|")
+          def f(v):
+              return "—" if v is None else "%.1f%%" % (100 * v)
+          for _n, t in lengths[:5] + lengths[-5:]:
+              s = stats[t]
+              print("| %s | %d | %s | %s | %s | %s |" % (
+                  t, s["observations"], s["first"] or "-", s["last"] or "-",
+                  f(s["annual_return"]), f(s["volatility"])))
+
+          if short:
+              print("\n**Short series get an EMPTY cell on the page, not a "
+                    "figure**: filing coverage is not price coverage. %s\n"
+                    % ", ".join(sorted(short)[:20]))
+
+          print("\n### What is NOT published\n")
+          print("This workflow commits nothing and deploys nothing. The "
+                "stored series is scraped vendor data; `export_dataset.py` "
+                "empties `price_history` and `benchmark_history` so the "
+                "committed `data/sp500.db` never carries them. The filled "
+                "database leaves as a build artifact only.\n")
+          PY
+
+      - name: Check the export really strips the price layer
+        if: always() && steps.db.outputs.seed == 'yes'
+        run: |
+          # The guard that matters: if this ever stops emptying the tables,
+          # the next sp500-real-data run would commit a price series.
+          python export_dataset.py --src prices.db --out /tmp/pub.db
+          python - <<'PY'
+          import sqlite3, sys
+          conn = sqlite3.connect("/tmp/pub.db")
+          for table in ("market_data", "price_history", "benchmark_history"):
+              try:
+                  n = conn.execute("SELECT COUNT(*) FROM %s" % table).fetchone()[0]
+              except sqlite3.Error:
+                  n = 0
+              print("%-20s %d rows after export" % (table, n))
+              if n:
+                  sys.exit("%s survived the export — it must not be committed" % table)
+          print("the exported copy is filings-only")
+          PY
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: price-history-database
+          path: prices.db
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: price-audit
+          path: price-audit.csv
+          retention-days: 14
+          if-no-files-found: ignore

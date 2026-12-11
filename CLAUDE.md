@@ -66,6 +66,10 @@ finmodel/
   quant/credit.py      Merton structural credit (equity as call on assets)
   quant/montecarlo.py  multivariate path simulation (normal/t/bootstrap/block),
                        MC VaR + ES with simulation error
+  web/prices.py        price_history loader: Yahoo -> rows -> tables (worker pass)
+  web/series.py        what the stored price series says: per-holding return and
+                       volatility, growth curve, expected return, wealth outlook
+  web/growth.py        growth-of-capital chart + wealth-threshold panel markup
   web/atlas.py         Market Atlas sector strip + market summary (both surfaces)
   web/rail.py          right rail: Portfolio/Watchlist (browser store) + Upcoming
   web/events.py        dated events from providers; derived 10-K filing windows
@@ -366,6 +370,13 @@ python test_montecarlo.py # exact lognormal quantile at 6 horizons, t crossover,
                           # block-vs-iid autocorrelation, quantile stderr
 python test_atlas.py      # sector medians, the filer floor, the dark palette
 python test_rail.py       # filing windows, the panels, the per-row licence gate
+python test_price_history.py  # the price layer: the loader against a fixture,
+                          # return/volatility against hand-computed values, the
+                          # growth curve against a hand-computed wealth path,
+                          # the Monte Carlo identity (and the geometric mean
+                          # FAILING it), a short history producing an empty
+                          # cell, the write-path-only migration, the licence
+                          # gate and the empty states
 ```
 
 All tests are known-answer or analytic-identity checks on synthetic data and run
@@ -653,6 +664,222 @@ weighted characteristics.
   distinct keys; Streamlit derives an id from the parameters otherwise and
   refuses the second one.
 
+### Saving a built book into the rail (rail.replace)
+
+"Save to Portfolio" puts the holdings in the screener's Portfolio panel,
+through the existing `list / add / remove` interface and nothing else.
+That interface is three calls wide precisely so the backing store can
+change without the panels changing; writing to `localStorage` from the
+Portfolio page, or opening a second store, would throw that away.
+
+- **It is EXPLICIT and it REPLACES.** Not automatic on every build — a
+  build happens on every slider nudge, and silently wiping tickers
+  somebody typed by hand is destructive. A built portfolio is a complete
+  set, so merging would leave a list that is neither the book nor what
+  was typed and no reader could tell which rows were which. The caption
+  says it replaces before the press; the result says what happened after.
+- **`replace` is one call, not a loop of `add`.** Adding a set a ticker
+  at a time hits `MAX_TICKERS` part-way and leaves a truncated book under
+  a heading that says otherwise, and it has to clear the list first to
+  make room — so a failure half-way loses what the reader had and stores
+  nothing in its place.
+- **The rail keeps its cap of 12.** It is a panel beside a screener and
+  the full book is on the page that built it. `replace` keeps the LARGEST
+  positions by weight and returns the count that did not fit, which the
+  message states; it is never silently dropped.
+- **The stored shape is `[TICKER, weight]`, and `list()` did not change.**
+  A weight needs somewhere to live, so an entry is a pair with a null
+  weight for a hand-typed ticker — which genuinely has no weight and must
+  not be given one. `list()` still returns tickers, so the panels, the
+  renderers and `rows_for` were untouched; `weights()` is the new read.
+  A legacy entry that is a bare string still reads, because a list already
+  in somebody's browser must survive a shape change, and `parse_entries`
+  handles both on both surfaces.
+- **The Weight column comes from `COLUMNS`**, so it appears on both
+  surfaces or neither — the divergence that would be invisible until
+  someone compared them. `rows_for` merges the weight onto a COPY of the
+  company row, because `_index` is the cached index the table and every
+  other panel read.
+
+## The price layer: price_history and what the Portfolio page does with it
+
+`market_data` is 33 columns, one row per CIK, point in time. It cannot
+hold a series, so every figure on the Portfolio page that needs one — a
+holding's return and volatility, the book's expected return, the growth of
+capital, the distribution of where it lands — had nothing to stand on.
+`price_history(cik, date, close, adj_close, volume)` and
+`benchmark_history(symbol, date, close, adj_close)` are that layer.
+Tested by `test_price_history.py` (173 checks, offline) plus the page
+checks in `test_streamlit.py` and the export check in `test_web.py`.
+
+```
+data/yahoo.py          the fetch and the audit — reused, NOT reimplemented
+web/prices.py          the worker pass: frame -> rows -> tables
+web/series.py          what the stored series says: stats, curve, simulation
+web/growth.py          the markup for both panels, and the empty states
+```
+
+- **Weekly bars are the default, and it is a repository-size decision.**
+  503 tickers x 5 years DAILY is ~634,000 rows, about 31 MB with volume,
+  against a committed `data/sp500.db` of half a megabyte — and git keeps
+  every version, so each refresh commits another full copy. Weekly is
+  about a fifth of that, it is what the approved chart is drawn at, and it
+  serves every figure the page reports. `interval` is an explicit
+  parameter of `attach_price_history`, of `worker.py --price-interval` and
+  of the workflow input, so daily is a decision somebody makes rather than
+  a default nobody noticed.
+- **The tables are created on the WRITE path only.** Same rule and same
+  reason as the `period_end` migration: `init_schema` runs on every app
+  start against the committed `data/sp500.db`, and `CREATE TABLE IF NOT
+  EXISTS` on a table that does not exist yet is a WRITE — so merely
+  viewing a page would rewrite a file in the repository. `schema.sql`
+  carries the DDL below a `-- >>> WRITE PATH ONLY` marker and
+  `Database._schema_parts` splits on it; `store.PRICE_DDL` mirrors it for
+  SQLite; `ensure_price_tables` runs it, called once per process from
+  `upsert_prices`. Every reader returns `[]` when the tables are absent.
+- **The benchmark is not a filer.** No CIK, no `companies` row, so it has
+  its own table rather than a sentinel CIK that would break the Postgres
+  foreign key and that every join would then have to exclude.
+- **SPY, not ^GSPC, and `auto_adjust=True` on BOTH sides from ONE
+  request.** The index level is a price return; the ETF trades and its
+  adjusted series is a total return, which is what the holdings are
+  measured on. A price-return strategy against a total-return benchmark
+  loses roughly the dividend yield every year and reads as a strategy
+  failure; a benchmark on a different vintage or calendar produces a gap
+  that is entirely bookkeeping.
+- **`align="none"` on the download.** A common sample across five hundred
+  names drops every date on which any one of them did not trade, which is
+  most of them. Alignment is the reading side's job, per book, where a
+  short history is visible AS a short history.
+- **A transposed response must raise.** `reindex(columns=tickers)` turns a
+  transposed frame into the right shape and entirely NaN, which reads
+  downstream as "every symbol you asked for has been delisted" — and
+  yfinance 1.8 and pandas 3 are both major versions away from what
+  `data/yahoo.py` was written against. `normalize_download` checks whether
+  the tickers are in the INDEX and raises naming them; `check_panel`
+  raises when a parse produced no usable data for any ticker. The sandbox
+  reaches no feed, so this is the one failure that can only show up live,
+  and it has to be loud there rather than a blank chart later.
+- **ONE window rule for all three figures (`series.common_window`).**
+  `dropna(how="any")` on a panel is a JOINT operation: one holding with
+  twenty bars truncates every other to twenty. So the holdings are ordered
+  by their own history and the longest prefix clearing `MIN_COMMON` is
+  taken, and the names left out are RETURNED and named on the page —
+  drawing a curve for a different book than the table lists is the failure
+  to avoid. This was not originally shared: the curve dropped a short name
+  and carried on while the simulation returned nothing, so adding one
+  recently-listed holding to a book of twelve removed the whole wealth
+  panel and left the chart, which reads as a bug in the panel rather than
+  as a fact about the history.
+- **A holding below `MIN_OBSERVATIONS` (40) gets an EMPTY cell.** Filing
+  coverage is not price coverage — a spun-out company files years of
+  carve-out financials while its stock has months of history. Not a zero,
+  which is a different claim, and not a figure annualised from six
+  observations. `seed_price_history` gives every fifteenth demo name a
+  history below that floor, read FROM `series.MIN_OBSERVATIONS` rather
+  than written down, so raising the floor cannot leave the fixture above
+  it and the empty cell untested.
+- **`annual_return` is GEOMETRIC and `expected_return` is ARITHMETIC, and
+  both are labelled.** The geometric figure is the rate that turned the
+  first price into the last, which is what a reader means by "what did it
+  return". The arithmetic one is what the simulator's drift slot wants.
+  Passing the geometric mean there runs every path light by about
+  sigma^2/2 — it does not raise, it returns a plausible distribution
+  centred in the wrong place. The KPI tile says "arithmetic p.a." for that
+  reason, and `test_price_history.py` asserts that the wrong mean fails
+  the identity.
+- **`SimulationResult.terminal` is terminal WEALTH per 1.00 invested.**
+  Every quantile subtracts 1 before being treated as a return. The
+  identity that catches it, `exp(k*(ln(1+mu/k) - sigma^2/(2k))) - 1` with
+  `w'mu` and `w'Sigma w` — not an average of the per-asset geometric
+  returns, because diversification shrinks the portfolio variance below
+  any weighted average of the asset variances — is computed beside the
+  simulated median and PRINTED under the quantile table, so the page
+  self-checks on real output and not only in a test.
+- **Correlation on log returns, portfolios on simple returns.** The
+  covariance handed to the simulator comes from
+  `prepare_returns(kind="log")` and is paired with an ARITHMETIC mean of
+  the simple returns, which is what weights multiply.
+- **Every quantile carries its standard error**, and the table prints one
+  per row. The 99% is several times the 95%'s because the density out
+  there is thinner.
+- **`audit_prices` runs in the loader, and the flags are counted, not
+  dropped.** `reversal` is the one that matters: a real crash is not
+  undone the next day and a mis-adjusted price is, almost exactly. March
+  2020 produced genuine moves past every threshold, so this marks what to
+  open rather than what to delete.
+- **Everything here is behind `SERVE_MARKET_DATA`, and the empty states
+  say WHICH thing is missing.** `series.from_database` checks the gate
+  FIRST and reads nothing at all with it closed. Four cases that look
+  identical as a blank chart get four different sentences: the gate is
+  closed, the table has no rows, these holdings have none, or the history
+  is too short. The licence flag is part of the view's cache KEY, because
+  a memo that ignored it serves the closed-gate answer after the flag is
+  turned on — which makes a licence test pass in both directions.
+- **`export_dataset.py` empties both tables**, so a price series can never
+  reach the committed dataset, and `test_web.py` asserts it with rows
+  present beforehand.
+- **The curve is NOT a point-in-time backtest, and the pill says so.** The
+  screen ran once on the filings public today and the holdings were then
+  carried back over past prices. A replay re-runs the screen at each
+  rebalance date with `as_of=DATE`; labelling this one as though it had
+  would be the most flattering lie on the page.
+- **`gw-thr` named two different things and both stylesheet rules fired.**
+  The threshold rule in the fan SVG and the tiles grid shared a class, so
+  `stroke` and `display:grid` landed on whichever element matched first
+  and the tiles grid measured zero high. The line is `gw-vthr` now. Found
+  in the browser, which is the only place it shows.
+- **Streamlit's markdown container is 16px/1.6 and these are `<p>`
+  elements**, so `.gw-sub`, `.gw-note` and `.gw-id` tie it on specificity
+  and lose on source order. Measured before the fix: the caption at 13px
+  against 14px and the note at 16px/28px against 11.5px/20.1px. They carry
+  `!important` rather than a Streamlit-only selector, because the markup
+  is shared and the two surfaces must measure the same.
+- **Streamlit's segmented control emits `data-variant="segmented_control"`
+  and marks the current button with `aria-checked`**, not with a
+  `data-testid`. Anchoring on a testid matched nothing and the controls
+  rendered at Streamlit's own 14px/16px against the approved 12px/13px.
+
+### Inverse-volatility allocation, now that something can supply it
+
+`build_portfolio(..., volatility=..., allocation="inverse_vol")` existed
+and was dead, because the schema held no series. `universe_volatility()`
+fills it from `price_history`.
+
+- **Measured per ticker on that ticker's own calendar.** A name with no
+  measurable volatility is ABSENT from the map rather than carrying a
+  placeholder; `_allocate` uses the median of what it has for it, and
+  falls back to equal weight entirely below two.
+- **The fallback is stated, not hidden.** With the gate closed or the
+  table empty the map is empty, the book comes out equally weighted, and
+  the page says the weights are NOT inverse-volatility weights. Score
+  weighting remains the default.
+- **The position cap still binds first.** `max(risk.max_position, 1/n)` is
+  25% on four names, so a four-name book is equally weighted whatever the
+  allocation asked for. That is the cap doing its job; the proportionality
+  is asserted on `_allocate` directly and the ordering on a ten-name book.
+
+### The fetch workflow commits nothing
+
+`.github/workflows/price-history.yml`, manual dispatch. It fetches, audits
+and reports, and then stops. It deliberately does NOT copy the ending of
+`sp500-real-data.yml` (`git add -f`, commit, `git push origin HEAD:main`,
+Pages deploy), for two separate reasons: a price series is scraped vendor
+data and committing it would publish the one thing the repository is
+careful never to redistribute; and this run loads prices only, so
+committing `data/sp500.db` from it would replace the published
+filings dataset with whatever this run happened to hold. `permissions:
+contents: read`. The filled database leaves as a build artifact, with the
+audit as a second artifact and the counts in the job summary. To fill a
+real deployment, set the `DATABASE_URL` secret and dispatch with
+`use_live_database: yes` — the worker writes, the app reads.
+
+**The consequence is that the committed dataset has no price history and
+the panels are empty until a run with a real database happens.** That is
+the same honest-empty-state position the Upcoming panel is in, and the
+panels name what they are waiting on rather than drawing a generated
+series.
+
 ## The company page: identity, tabs and ratio coverage (web/detail.py)
 
 The company page is one layout on both surfaces — `views/company.py` under
@@ -673,11 +900,15 @@ rail.py already do. Tested by `test_ratios.py` plus the browser checks in
 - **An absent figure is an EMPTY cell.** `detail._money`/`_pct`/`_x`
   return "" where `ui.fmt_*` return "—". In a column that is read down, a
   dash is a value; the table's job is to be scanned.
-- **There is no price chart and must not be.** The schema has no price
-  history table at all, so the only series available to draw would be
-  invented. The anchor visual is a filed metric with the operating margin
-  over it, and the margin keeps its own scale because a percentage against
-  a currency axis would otherwise sit flat on the baseline.
+- **There is no price chart on the COMPANY page.** When this was written
+  the schema had no price history at all. It has one now
+  (`price_history`), so a chart here is possible rather than invented —
+  but it would be licence-gated, empty on the committed dataset, and the
+  anchor visual is deliberately a FILED metric with the operating margin
+  over it. Adding one is a decision to make on purpose, not a gap to fill
+  because the table exists. The margin keeps its own scale because a
+  percentage against a currency axis would otherwise sit flat on the
+  baseline.
 - **A tab with no data source says so, in the pane.** Earnings needs a
   quarterly period parser that does not exist and Events needs a provider
   that is not wired; `detail.GAPS` states both. Neither gets sample rows,
