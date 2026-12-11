@@ -61,22 +61,26 @@ def export(src: Path, out: Path) -> dict:
     # and therefore charts that never drew. Flipping it back is one
     # environment variable and a re-export.
     #
-    # `market_data` and the price-derived benchmarks go either way: those
-    # are per-company point-in-time vendor figures with no chart depending
-    # on them, so keeping them buys nothing.
+    # KEEP_PRICES keeps `market_data` too. An earlier version of this flag
+    # kept only the series, on the reasoning that no chart reads
+    # market_data — which was wrong: the Valuation ratio set (P/E, forward
+    # P/E, P/B, EV/EBITDA, PEG) and the company page's market card read
+    # nothing else. Stripping it left those blank after a successful run,
+    # which reads as a broken feature rather than as a licensing choice.
     #
     # The DELETEs are guarded because the tables are created on the write
     # path only, so a database that has never had the price worker run
     # against it does not have them.
     keep_prices = os.environ.get("KEEP_PRICES", "false").lower() == "true"
-    strip = (["market_data"] if keep_prices
+    strip = ([] if keep_prices
              else ["market_data", "price_history", "benchmark_history"])
     for table in strip:
         try:
             cur.execute("DELETE FROM %s" % table)
         except sqlite3.Error:
             pass
-    cur.execute("DELETE FROM sector_benchmarks WHERE price_derived = 1")
+    if not keep_prices:
+        cur.execute("DELETE FROM sector_benchmarks WHERE price_derived = 1")
     conn.commit()
     cur.execute("VACUUM")          # actually shrink the file
     conn.commit()
