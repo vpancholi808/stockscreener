@@ -118,6 +118,27 @@ else:
     ok("seeded %d companies" % count)
 
 print("\n[3] every page renders")
+
+# The navigation is DECLARED, not discovered, so what is navigable is a
+# fact about app.PAGES and nothing else. Two views are deliberately off
+# it and still on disk; both are rendered below, because a page nobody
+# can reach from the sidebar still has to work when it is reached by URL
+# or put back.
+from finmodel.web import app as _app  # noqa: E402
+
+_nav = [url for _p, _t, _i, url, _d in _app.PAGES]
+if _nav == ["screener", "company", "portfolio"]:
+    ok("the navigation carries exactly screener, company and portfolio")
+else:
+    fail("navigation is %r, expected screener, company, portfolio" % _nav)
+for _gone in ("views/frontier.py", "views/methodology.py"):
+    if not (ROOT / _gone).exists():
+        fail("%s was deleted; it is off the navigation, not removed" % _gone)
+    elif any(p == _gone for p, _t, _i, _u, _d in _app.PAGES):
+        fail("%s is back in the navigation" % _gone)
+    else:
+        ok("%s is off the navigation and still on disk" % _gone)
+
 PAGES = [("streamlit_app.py", "router"),
          ("views/screener.py", "screener"),
          ("views/company.py", "company"),

@@ -66,11 +66,17 @@ STORAGE_NOTE = ("Kept in this browser only — per device, never sent anywhere, 
 SESSION_NOTE = ("Kept for this session only — it is not saved to the browser "
                 "and is lost on reload. Nothing is sent anywhere.")
 
+# One short line each. These were paragraphs, which in a 316px rail is
+# four wrapped lines of prose where the approved layout has one — the
+# panel stops reading as a dashboard tile and starts reading as a form.
+# The sentence still has to say what to do, because a blank box says
+# nothing at all.
+# No em dash in either: `test_rail.py` asserts a panel carries none,
+# because a dash in a column of numbers reads as a value, and the hidden
+# empty state ships inside the same panel as the rows.
 EMPTY = {
-    PORTFOLIO: ("Nothing here yet. Add a ticker to see its health score and "
-                "cash conversion beside the screener."),
-    WATCHLIST: ("Nothing here yet. Add a ticker to follow its margins and "
-                "revenue growth."),
+    PORTFOLIO: "No holdings yet. Add a ticker.",
+    WATCHLIST: "Nothing watched yet. Add a ticker.",
 }
 
 TITLES = {PORTFOLIO: "Portfolio", WATCHLIST: "Watchlist"}
@@ -91,14 +97,11 @@ UPCOMING_LABEL = "expected filing windows"
 # What the panel says when no provider has anything. The reason matters:
 # every row here is derived from a company's own filing history, and the
 # existing database predates the two date columns that derivation needs.
-UPCOMING_EMPTY = ("No dated events yet. Expected filing windows are derived "
-                  "from each company's own period end and filing dates, "
-                  "which this dataset does not carry until the worker next "
-                  "runs.")
+UPCOMING_EMPTY = ("No dated events yet: filing windows need the period and "
+                  "filing dates this dataset gains on the next worker run.")
 
 UPCOMING_NOTE = ("Windows, not dates: a 10-K is expected within a company's "
-                 "own usual lag after its own fiscal year end, which is a "
-                 "fortnight wide at best. Nothing here is a vendor estimate.")
+                 "own usual lag after its own fiscal year end.")
 
 KIND_LABEL = {E.FILING: "filing", E.EARNINGS: "earnings",
               E.ECONOMIC: "economic"}
@@ -202,11 +205,17 @@ def _cell(row: dict, key: str, kind: str) -> tuple[str, str]:
 
 # -------------------------------------------------------------------- markup
 CSS = """
-.rail{display:flex;flex-direction:column;gap:16px;min-width:0}
-.panel{border:1px solid var(--line);border-radius:11px;background:var(--panel);
-  padding:13px 0 5px;overflow:hidden}
+.rail{display:flex;flex-direction:column;gap:22px;min-width:0}
+/* Measured against the approved layout: a 1px hairline, an 11px radius,
+   15px above the heading and 6px below the last row, and NO fill — the
+   card is a rule drawn on the page ground, not a raised tile. */
+.panel{border:1px solid var(--line);border-radius:11px;background:none;
+  padding:15px 0 6px;overflow:hidden}
+/* The same panel with the card supplied by whatever is holding it. */
+.panel.bare{border:0;border-radius:0;background:none;padding:0;
+  overflow:visible}
 .panel-h{display:flex;justify-content:space-between;align-items:baseline;
-  gap:10px;padding:0 12px 9px;font-size:13px;font-weight:650;
+  gap:10px;padding:0 16px 11px;font-size:13px;font-weight:650;
   letter-spacing:-.01em;color:var(--ink);line-height:1.4;font-family:inherit}
 .panel-h em{font-style:normal;font-size:10px;font-weight:400;
   color:var(--faint);letter-spacing:.04em;text-transform:uppercase}
@@ -222,12 +231,12 @@ CSS = """
 [data-table]{overflow-x:auto}
 table.rl{width:100%;border-collapse:collapse;color:var(--ink);
   font-variant-numeric:tabular-nums;font-size:12px;table-layout:auto}
-table.rl th{font-size:9px;font-weight:600;letter-spacing:.07em;
-  text-transform:uppercase;color:var(--faint);padding:0 9px 6px;
+table.rl th{font-size:10px;font-weight:500;letter-spacing:.04em;
+  text-transform:uppercase;color:var(--faint);padding:0 8px 7px;
   text-align:right;white-space:nowrap;background:none;border:0}
 table.rl th.l{text-align:left}
 table.rl th.c{text-align:center}
-table.rl td{padding:0 9px;height:30px;border-top:1px solid var(--hair);
+table.rl td{padding:7px 8px;border-top:1px solid var(--line);
   white-space:nowrap;vertical-align:middle}
 table.rl tbody tr:hover td{background:var(--hover)}
 table.rl .rtk{font-weight:650;font-size:12px;letter-spacing:.01em;width:1%;
@@ -242,9 +251,9 @@ table.rl .rx{width:1%;padding-left:0;text-align:right}
 table.rl .rx button{background:none;border:0;padding:0 2px;cursor:pointer;
   color:var(--faint);font:inherit;font-size:13px;line-height:1}
 table.rl .rx button:hover{color:var(--down)}
-.rl-empty{padding:2px 12px 10px;color:var(--mute);font-size:12px;
+.rl-empty{padding:2px 16px 10px;color:var(--mute);font-size:12px;
   line-height:1.5}
-.rl-add{display:flex;gap:6px;padding:8px 12px 8px;border-top:1px solid var(--hair)}
+.rl-add{display:flex;gap:6px;padding:8px 16px;border-top:1px solid var(--hair)}
 .rl-add input{flex:1;min-width:0;background:none;color:var(--ink);
   border:1px solid var(--line);border-radius:7px;padding:5px 8px;
   font:inherit;font-size:12px}
@@ -252,9 +261,9 @@ table.rl .rx button:hover{color:var(--down)}
 .rl-add button{background:none;color:var(--mute);border:1px solid var(--line);
   border-radius:7px;padding:5px 9px;font:inherit;font-size:12px;cursor:pointer}
 .rl-add button:hover{color:var(--ink);border-color:var(--mute)}
-.rl-msg{padding:0 12px 8px;font-size:11.5px;color:var(--warn)}
-.ev{display:flex;gap:9px;align-items:baseline;padding:7px 12px;
-  border-top:1px solid var(--hair)}
+.rl-msg{padding:0 16px 8px;font-size:11.5px;color:var(--warn)}
+.ev{display:flex;gap:9px;align-items:baseline;padding:7px 16px;
+  border-top:1px solid var(--line)}
 /* Wide enough for "mid Feb 2028" on one line: wrapping the date column
    breaks the alignment that makes the list scannable, and a two-line
    date beside a one-line label reads as two separate rows. */
@@ -267,7 +276,7 @@ table.rl .rx button:hover{color:var(--down)}
   text-transform:uppercase;margin-left:auto;flex:none}
 .rl-note{margin:0;padding:0 2px;color:var(--faint);font-size:11px;
   line-height:1.5}
-.atlas-grid{display:grid;grid-template-columns:minmax(0,1fr) 316px;gap:24px;
+.atlas-grid{display:grid;grid-template-columns:minmax(0,1fr) 316px;gap:26px;
   align-items:start}
 @media (max-width:1100px){
   .atlas-grid{grid-template-columns:minmax(0,1fr)}
@@ -310,26 +319,39 @@ def rows_html(kind: str, rows: Sequence[dict], href_fmt: str = "",
 
 
 def _head(kind: str, removable: bool = True) -> str:
+    """The column labels, with the ticker column's left blank.
+
+    As drawn: the ticker is the row's own label rather than a reading, so
+    a header over it is a word where the approved layout has air. It keeps
+    a `scope="col"` so the column is still announced as a header column.
+    """
     cols = "".join('<th class="n">%s</th>' % html.escape(lab)
                    for _k, lab, _t in COLUMNS[kind])
-    return ('<tr><th class="l">Ticker</th><th class="c">Health</th>%s%s</tr>'
-            % (cols, "<th></th>" if removable else ""))
+    return ('<tr><th class="l" scope="col"></th><th class="c">Health</th>'
+            '%s%s</tr>' % (cols, "<th></th>" if removable else ""))
 
 
 def list_panel(kind: str, rows: Sequence[dict] = (), href_fmt: str = "",
                add_form: bool = True, message: str = "",
-               removable: bool = True) -> str:
+               removable: bool = True, frame: bool = True) -> str:
     """A Portfolio or Watchlist panel.
 
     Renders with no rows, which is the normal first state on both surfaces
     and the only state a static page can know at build time: the table and
     the empty note are both present and the client shows whichever applies.
     An empty list gets a sentence saying how to fill it, never a blank box.
+
+    `frame=False` draws the panel's contents with no border of its own,
+    for a surface that supplies the card itself — under Streamlit the
+    control row has to be real widgets, so the border belongs to a
+    container holding the markup AND the widgets rather than to the
+    markup, which would otherwise close above them.
     """
     body = rows_html(kind, rows, href_fmt, removable)
     empty_style = "" if not rows else ' style="display:none"'
     table_style = ' style="display:none"' if not rows else ""
-    out = ['<div class="panel" data-list="%s">' % kind]
+    out = ['<div class="panel%s" data-list="%s">'
+           % ("" if frame else " bare", kind)]
     out.append('<div class="panel-h" role="heading" aria-level="2">'
                '<span>%s</span><em data-count="%s">%s</em></div>'
                % (TITLES[kind], kind,

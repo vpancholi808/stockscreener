@@ -13,7 +13,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import pandas as pd
 import streamlit as st
 
-from finmodel.web import atlas as A, glyphs as G, rail as R, tokens as T, ui
+from finmodel.web import (atlas as A, glyphs as G, rail as R,
+                          ratio_sets as RS, tokens as T, ui)
 
 
 def _fb(v) -> str:
@@ -67,9 +68,81 @@ table.screener .sc b{font-weight:500;font-size:12px;margin-left:8px;
 table.screener .g{line-height:0}
 """
 
+# --------------------------------------------------------------------------
+# The two-column split and the rail's own chrome.
+#
+# Streamlit sizes columns by RATIO, so a rail set by weight grows with the
+# window: measured at 1920px it reached 417px against the approved 316.
+# The column is therefore pinned in CSS, anchored on a marker element
+# inside it rather than on nth-child, which would move the moment a column
+# was added. `:has()` is how a parent is reached from that marker.
+#
+# Everything else here exists because stock widgets cannot reach the
+# approved density: a full-width text input and two buttons per panel is
+# roughly 120px of chrome under a 90px table.
+# --------------------------------------------------------------------------
+_SPLIT_CSS = """
+[data-testid="stColumn"]:has(.rail-anchor){
+  flex:0 0 316px!important;width:316px!important;min-width:316px!important;
+  max-width:316px!important}
+[data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .rail-anchor)
+  > [data-testid="stColumn"]:not(:has(.rail-anchor)){
+  flex:1 1 0!important;min-width:0!important;max-width:none!important}
+@media (max-width:1100px){
+  [data-testid="stColumn"]:has(.rail-anchor){
+    flex:1 1 100%!important;width:100%!important;min-width:0!important;
+    max-width:none!important}
+}
+.rail-anchor{display:block;height:0;overflow:hidden}
+/* The ratio-set bar, above the table it changes. */
+.st-key-scr_bar{gap:.7rem;align-items:flex-end;margin-bottom:10px}
+.st-key-scr_bar [data-testid="stElementContainer"]{margin:0}
+.st-key-scr_bar [data-testid="stWidgetLabel"] p{font-size:9px!important;
+  letter-spacing:.07em;text-transform:uppercase;color:var(--faint);
+  margin:0 0 3px}
+.st-key-ratio_set{flex:0 0 auto!important;width:auto!important;
+  min-width:186px}
+.st-key-scr_csv{flex:0 0 auto!important;width:auto!important;
+  margin-left:auto!important}
+.st-key-scr_csv button{min-height:34px!important;border-radius:8px!important}
+.scr-count{font-size:12.5px;color:var(--faint);
+  font-variant-numeric:tabular-nums;padding-bottom:9px}
+/* One bordered card per panel, holding the markup AND the controls, so
+   the add row sits inside the frame as it does on the static page. */
+[class*="st-key-railbox_"]{border:1px solid var(--line);border-radius:11px;
+  background:var(--panel);padding:13px 0 0;margin-bottom:16px;gap:0;
+  overflow:hidden}
+[class*="st-key-railadd_"]{border-top:1px solid var(--hair);
+  padding:7px 10px 7px;gap:.3rem;align-items:center}
+[class*="st-key-railadd_"] [data-testid="stElementContainer"]{
+  margin-bottom:0}
+[class*="st-key-railadd_"] [data-testid="stTextInput"] label{display:none}
+[class*="st-key-railadd_"] [data-testid="stTextInputRootElement"],
+[class*="st-key-railadd_"] .react-aria-TextField>div{
+  min-height:28px;height:28px;border-radius:7px;border:1px solid var(--line);
+  background:none}
+[class*="st-key-railadd_"] input{font-size:12px!important;padding:3px 8px!important;
+  height:26px!important}
+[class*="st-key-railadd_"] button{min-height:28px!important;height:28px!important;
+  padding:0 10px!important;border-radius:7px!important;font-size:12px!important;
+  border:1px solid var(--line)!important;background:none!important;
+  color:var(--mute)!important;white-space:nowrap}
+[class*="st-key-railadd_"] button:hover{color:var(--ink)!important;
+  border-color:var(--mute)!important}
+[class*="st-key-railadd_"] button p{font-size:12px!important;margin:0}
+"""
 
-def _table_html(df: "pd.DataFrame") -> str:
-    """The screener as one grouped, glyph-rendered table."""
+
+def _table_html(df: "pd.DataFrame", ratio_set: str = RS.DEFAULT,
+                sort_col: str = "health_score", desc: bool = True) -> str:
+    """The screener as one grouped table, in the selected ratio set.
+
+    `overview` keeps the glyph columns — the sparklines, margin bullets
+    and threshold marks are why this is not a dataframe. Every other set
+    is a numeric table over the same rows, with the columns and the
+    `lower is better` flags coming from ratio_sets.py so the static
+    page's renderer cannot end up showing a different set.
+    """
     # Sparklines are decoration. Letting them fail the whole page was the
     # worse of the two bugs here: a history query that raised took down a
     # screener whose numbers were all present and correct. The table now
@@ -84,18 +157,37 @@ def _table_html(df: "pd.DataFrame") -> str:
     for r in rows:
         groups.setdefault(r.get("sector") or "Unclassified", []).append(r)
 
-    head = ("<tr><th>Ticker</th><th>Company</th><th class='c'>Health</th>"
-            "<th>Revenue 5y</th><th>Free cash flow 5y</th><th>Margins</th>"
-            "<th>ROIC</th><th>Leverage</th><th>Sector rank</th></tr>")
+    rich = RS.uses_glyphs(ratio_set)
+    if rich:
+        head = ("<tr><th>Ticker</th><th>Company</th><th class='c'>Health</th>"
+                "<th>Revenue 5y</th><th>Free cash flow 5y</th><th>Margins</th>"
+                "<th>ROIC</th><th>Leverage</th><th>Sector rank</th></tr>")
+        ncols = 9
+    else:
+        head = ("<tr><th>Ticker</th><th>Company</th><th class='c'>Health</th>"
+                + RS.header_html(ratio_set) + "</tr>")
+        ncols = 3 + len(RS.columns(ratio_set))
 
     body = ""
+    def _order(r):
+        """Within a sector, by whatever the table is sorted on.
+
+        A missing reading sorts LAST in both directions, the rule the SQL
+        follows: a company with no interest coverage recorded is not the
+        most fragile name in its sector, and treating the blank as zero
+        would put every one of them at the top of an ascending sort.
+        """
+        v = _g(r, sort_col)
+        if v is None or not isinstance(v, (int, float)):
+            return (1, 0.0, 0.0)
+        return (0, -v if desc else v, -(_g(r, "revenue") or 0))
+
     for sec in sorted(groups, key=lambda k: -len(groups[k])):
-        rs = sorted(groups[sec], key=lambda r: (-(_g(r, "health_score") or 0),
-                                                -(_g(r, "revenue") or 0)))
+        rs = sorted(groups[sec], key=_order)
         npass = sum(1 for r in rs if r.get("passes_screen"))
         roics = sorted(v for v in (_g(r, "roic") for r in rs) if v is not None)
         med = f"{100*roics[len(roics)//2]:.1f}%" if roics else "\u00b7"
-        body += ("<tr class='ghead'><td colspan='9'><div class='gh'>"
+        body += (f"<tr class='ghead'><td colspan='{ncols}'><div class='gh'>"
                  f"<span class='gname'>{html.escape(sec)}</span>"
                  f"<span class='gmeta'>{len(rs)} companies</span>"
                  "<span class='gbarwrap'><span class='gbar' style='width:"
@@ -108,17 +200,21 @@ def _table_html(df: "pd.DataFrame") -> str:
             fcfm = _g(r, "fcf_margin")
             tick = html.escape(str(r.get("ticker") or ""))
             name = html.escape((str(r.get("name") or "")).title()[:26])
-            body += (
-                f"<tr><td class='tk'>{tick}</td>"
-                f"<td class='co'>{G.monogram(tick)}<span>{name}</span></td>"
-                f"<td class='c'>{G.health(r.get('health_passed'), r.get('health_total'), T.band(_g(r, 'health_score')))}</td>"
-                f"<td class='sc'>{G.sparkline(h, 'revenue')}"
-                f"<b>{_fb(_g(r, 'revenue'))}</b></td>"
-                f"<td class='sc'>{G.sparkline(h, 'fcf')}</td>"
-                f"<td class='g'>{G.margin_bullet(_g(r, 'gross_margin'), _g(r, 'operating_margin'), fcfm, fcf_ok=None if fcfm is None else fcfm >= 0.05)}</td>"
-                f"<td class='g'>{G.threshold_bar(_g(r, 'roic'), 0, .45, .08)}</td>"
-                f"<td class='g'>{G.marker(_g(r, 'net_debt_to_ebitda'), -2, 5, 3)}</td>"
-                f"<td class='g'>{G.percentile(_g(r, 'sector_percentile'))}</td></tr>")
+            lead = (f"<tr><td class='tk'>{tick}</td>"
+                    f"<td class='co'>{G.monogram(tick)}<span>{name}</span></td>"
+                    f"<td class='c'>{G.health(r.get('health_passed'), r.get('health_total'), T.band(_g(r, 'health_score')))}</td>")
+            if rich:
+                body += (
+                    lead +
+                    f"<td class='sc'>{G.sparkline(h, 'revenue')}"
+                    f"<b>{_fb(_g(r, 'revenue'))}</b></td>"
+                    f"<td class='sc'>{G.sparkline(h, 'fcf')}</td>"
+                    f"<td class='g'>{G.margin_bullet(_g(r, 'gross_margin'), _g(r, 'operating_margin'), fcfm, fcf_ok=None if fcfm is None else fcfm >= 0.05)}</td>"
+                    f"<td class='g'>{G.threshold_bar(_g(r, 'roic'), 0, .45, .08)}</td>"
+                    f"<td class='g'>{G.marker(_g(r, 'net_debt_to_ebitda'), -2, 5, 3)}</td>"
+                    f"<td class='g'>{G.percentile(_g(r, 'sector_percentile'))}</td></tr>")
+            else:
+                body += lead + RS.cells_html(ratio_set, r) + "</tr>"
 
     return (f"<style>{G.CSS}{_TABLE_CSS}</style>"
             "<div class='scrollwrap'><table class='screener'>"
@@ -147,7 +243,13 @@ DISPLAY = [
     ("data_quality", "Data", None),
 ]
 
+# The first entry follows whatever ratio set is selected, including its
+# direction: a leverage set sorts ascending because a smaller net debt is
+# the better reading, and the explicit choices below override it.
+RATIO_SET_SORT = "By ratio set"
+
 SORT_OPTIONS = {
+    RATIO_SET_SORT: None,
     "Sector rank": "sector_percentile",
     "Health score": "health_score",
     "Revenue": "revenue",
@@ -209,17 +311,15 @@ c5.metric("Backend", ui.backend_name())
 # every sparkline missing while the generated markup was perfectly correct
 # and every test passed.
 # --------------------------------------------------------------------------
-_atlas = ui.load_atlas_html()
-if _atlas:
-    st.markdown(f"<style>{G.CSS}{A.CSS}</style>{_atlas}",
-                unsafe_allow_html=True)
-    st.caption(
-        "Each card is the **median free-cash-flow margin** across that "
-        f"sector's filers, by fiscal year. A year counts only where at least "
-        f"{A.MIN_FILERS} constituents have filed it, so the span and the "
-        "filer count differ between cards — fiscal years do not align. A "
-        "dotted rule marks zero wherever a sector's median goes negative."
-    )
+st.markdown(f"<style>{G.CSS}{A.CSS}{R.CSS}{RS.CSS}{_SPLIT_CSS}</style>",
+            unsafe_allow_html=True)
+
+# The strip stays full width above the split; the summary moves into the
+# main column below, so the rail runs beside the summary and the table
+# rather than starting level with the table's first row.
+_atlas = ui.load_atlas_parts()
+if _atlas.get("strip"):
+    st.markdown(_atlas["strip"], unsafe_allow_html=True)
 
 # --------------------------------------------------------------------------
 # filters
@@ -290,12 +390,21 @@ if min_piotroski > 0:
 if min_altman > -5.0:
     filters.append(("altman__min", min_altman))
 
+# The ratio set lives in the main column, with the table it changes, not
+# in the sidebar with the filters: it is not a filter — the same companies
+# come back either way — it chooses what the table is ABOUT.
+ratio_set = st.session_state.get("ratio_set") or RS.DEFAULT
+
+_sort_col = SORT_OPTIONS[sort_label]
+if _sort_col is None:
+    _sort_col, descending = RS.sort_key(ratio_set), RS.descending(ratio_set)
+
 result = ui.load_screen(
     filters=tuple(filters),
     sector=None if sector == "All sectors" else sector,
     search=search,
     passing_only=passing_only,
-    sort_by=SORT_OPTIONS[sort_label],
+    sort_by=_sort_col,
     desc=descending,
     limit=int(row_limit),
 )
@@ -318,27 +427,47 @@ table = df[[k for k, _ in shown]]
 # the same module — shipping a panel on one surface and not the other is
 # the mistake this project has made twice.
 # --------------------------------------------------------------------------
-# The sketch's rail is 316px. Streamlit sizes columns by ratio inside the
-# content area, so the weight is set to land near that at a normal window
-# and the panels are written to survive narrower: measured at a 1280px
-# window with the sidebar open, 3:1 gave a 173px rail and clipped the last
-# reading off every row.
-main_col, rail_col = st.columns([3, 1.2], gap="medium")
+# The weights are only a fallback: `_SPLIT_CSS` pins the rail column to
+# 316px off the anchor inside it, because a ratio grows with the window
+# and the approved rail does not.
+main_col, rail_col = st.columns([3, 1], gap="medium")
 
 with main_col:
-    left, right = st.columns([3, 1])
-    with left:
-        st.subheader(f"{total:,} match" + ("" if total == 1 else "es")
-                     + (f" — showing {len(table):,}" if total > len(table)
-                        else ""))
-    with right:
+    if _atlas.get("summary"):
+        st.markdown(_atlas["summary"], unsafe_allow_html=True)
+        st.caption(
+            "Each card above is the **median free-cash-flow margin** across "
+            f"that sector's filers, by fiscal year. A year counts only where "
+            f"at least {A.MIN_FILERS} constituents have filed it, so the span "
+            "and the filer count differ between cards — fiscal years do not "
+            "align. A dotted rule marks zero wherever a sector's median goes "
+            "negative."
+        )
+
+    with st.container(key="scr_bar", horizontal=True,
+                      vertical_alignment="bottom"):
+        st.selectbox(
+            "Ratio set", list(RS.KEYS), key="ratio_set",
+            format_func=lambda k: RS.LABELS[k],
+            help="Swaps the metric columns and what the table sorts by. "
+                 "Every column comes from the same companies table.")
+        st.markdown(
+            f'<div class="scr-count">{total:,} match'
+            + ("" if total == 1 else "es")
+            + (f" &middot; showing {len(table):,}" if total > len(table)
+               else "") + "</div>", unsafe_allow_html=True)
         st.download_button(
             "Download CSV",
             df.to_csv(index=False).encode(),
             file_name="screen.csv",
             mime="text/csv",
-            width="stretch",
+            key="scr_csv",
         )
+
+    _note = RS.note_for(ratio_set, rows)
+    if _note:
+        st.markdown('<div class="rs-note">%s</div>' % _note,
+                    unsafe_allow_html=True)
 
     # Rendered as one HTML table rather than st.dataframe. A dataframe shows
     # numbers and nothing else: the sparklines, health segments, margin
@@ -347,7 +476,8 @@ with main_col:
     # server-side Python for exactly this reason - the static site and this
     # page draw the same marks from the same code, so they cannot drift the
     # way the two palettes once did.
-    st.markdown(_table_html(df), unsafe_allow_html=True)
+    st.markdown(_table_html(df, ratio_set, _sort_col, descending),
+                unsafe_allow_html=True)
 
     st.caption(
         "Grouped by sector, best first. **Colour marks exceptions only** - a "
@@ -365,7 +495,8 @@ with main_col:
 # panels says so rather than implying it syncs.
 # --------------------------------------------------------------------------
 with rail_col:
-    st.markdown(f"<style>{G.CSS}{R.CSS}</style>", unsafe_allow_html=True)
+    # The marker `_SPLIT_CSS` pins the column off. It draws nothing.
+    st.markdown('<span class="rail-anchor"></span>', unsafe_allow_html=True)
 
     _index = {}
     try:
@@ -375,43 +506,56 @@ with rail_col:
     _lists = R.SessionLists(st.session_state, known=_index.keys())
 
     for _kind in (R.PORTFOLIO, R.WATCHLIST):
-        # The panel markup is written into a slot created BEFORE the
-        # widgets below it, so the add controls read underneath the table
-        # while the list they change is drawn after they have run. Writing
-        # the panel first would show the previous run's list.
-        _slot = st.container()
-        # The input takes the full width and the two buttons share the row
-        # below it. Three controls side by side in a 316px rail truncates
-        # the labels to "A…" and "R…", which is what the first attempt
-        # rendered.
-        _typed = st.text_input(
-            f"Add to {R.TITLES[_kind]}", key=f"rail_in_{_kind}",
-            placeholder="Ticker", label_visibility="collapsed")
-        _c2, _c3 = st.columns(2)
-        _msg = ""
-        if _c2.button("Add", key=f"rail_add_{_kind}", width="stretch"):
-            if not R.normalise(_typed):
-                _msg = "Type a ticker first."
-            elif not _lists.add(_kind, _typed):
-                # Rejected, and which reason it was: an unknown ticker must
-                # not be stored, because a stored ticker with no data draws
-                # a row of blanks that reads as missing data, not a typo.
-                _t = R.normalise(_typed)
-                if _t not in _index:
-                    _msg = f"{_t} is not in this dataset."
-                elif _t in _lists.list(_kind):
-                    _msg = f"{_t} is already on the list."
-                else:
-                    _msg = f"The list is full at {R.MAX_TICKERS}."
-        if _c3.button("Remove", key=f"rail_del_{_kind}", width="stretch"):
-            if not _lists.remove(_kind, _typed):
-                _msg = f"{R.normalise(_typed) or 'That ticker'} is not on the list."
-        with _slot:
-            st.markdown(
-                R.list_panel(_kind, R.rows_for(_index, _lists.list(_kind)),
-                             href_fmt="company?ticker={t}", add_form=False,
-                             message=_msg, removable=False),
-                unsafe_allow_html=True)
+        # One bordered card per panel, holding the table AND the control
+        # row, so the add affordance sits inside the frame exactly as the
+        # static page's `<form class="rl-add">` does.
+        with st.container(key=f"railbox_{_kind}"):
+            # The markup is written into a slot created BEFORE the widgets
+            # below it, so the controls read underneath the table while the
+            # list they change is drawn after they have run. Writing the
+            # panel first would show the previous run's list.
+            _slot = st.container()
+            # One line: a small input and two icon-width controls. The
+            # earlier pair of full-width buttons was 120px of chrome under
+            # a 90px table and read as a form rather than a panel. The
+            # keys are unchanged because they are the behaviour contract
+            # the rail's tests hold it to.
+            with st.container(key=f"railadd_{_kind}", horizontal=True,
+                              vertical_alignment="center"):
+                _typed = st.text_input(
+                    f"Add to {R.TITLES[_kind]}", key=f"rail_in_{_kind}",
+                    placeholder="Ticker", label_visibility="collapsed")
+                _msg = ""
+                _add = st.button("+", key=f"rail_add_{_kind}",
+                                 help=f"Add to {R.TITLES[_kind]}")
+                _del = st.button("×", key=f"rail_del_{_kind}",
+                                 help=f"Remove from {R.TITLES[_kind]}")
+            if _add:
+                if not R.normalise(_typed):
+                    _msg = "Type a ticker first."
+                elif not _lists.add(_kind, _typed):
+                    # Rejected, and which reason it was: an unknown ticker
+                    # must not be stored, because a stored ticker with no
+                    # data draws a row of blanks that reads as missing data
+                    # rather than as a typo.
+                    _t = R.normalise(_typed)
+                    if _t not in _index:
+                        _msg = f"{_t} is not in this dataset."
+                    elif _t in _lists.list(_kind):
+                        _msg = f"{_t} is already on the list."
+                    else:
+                        _msg = f"The list is full at {R.MAX_TICKERS}."
+            if _del and not _lists.remove(_kind, _typed):
+                _msg = (f"{R.normalise(_typed) or 'That ticker'} is not on "
+                        "the list.")
+            with _slot:
+                st.markdown(
+                    R.list_panel(_kind,
+                                 R.rows_for(_index, _lists.list(_kind)),
+                                 href_fmt="company?ticker={t}",
+                                 add_form=False, message=_msg,
+                                 removable=False, frame=False),
+                    unsafe_allow_html=True)
 
     # Upcoming: whatever the event providers returned, or a plain statement
     # of which one it is waiting on. Never a sample row.

@@ -88,3 +88,6 @@ next-env.d.ts
 *.swp
 .DS_Store
 Thumbs.db
+
+# Agent worktrees: a nested checkout of this repo, never committed.
+.claude/

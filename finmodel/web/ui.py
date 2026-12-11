@@ -164,6 +164,46 @@ def load_atlas_html() -> str:
 
 
 @st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+def load_coverage(ticker: str) -> list:
+    """Ratio coverage for one company, computed from its own rows.
+
+    Cached like every other read here: the company page re-runs on every
+    widget interaction and this walks the whole ratio catalogue against
+    the company row, its filed history and the market row. The licence
+    flag is passed in rather than read inside `ratios`, so the panel
+    answers to the same SERVE_MARKET_DATA as the price columns and the
+    calendar rather than to a second switch.
+    """
+    from . import ratios
+    row = get_db().company(ticker) or {}
+    return ratios.coverage(row, row.get("history") or [],
+                           row.get("market") if SERVE_MARKET_DATA else None,
+                           serve_market_data=SERVE_MARKET_DATA)
+
+
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+def load_atlas_parts() -> dict:
+    """The sector strip and the market summary as separate markup.
+
+    The approved layout starts the two-column split directly under the
+    strip, so the summary sits in the main column beside the rail rather
+    than full width above it. One cached read serves both pieces; cached
+    as rendered strings for the reason `load_atlas_html` is.
+    """
+    from . import atlas
+    try:
+        series = atlas.from_database(get_db())
+        if not series:
+            return {"strip": "", "summary": ""}
+        return {"strip": '<section class="atlas">%s</section>'
+                         % atlas.strip_html(series),
+                "summary": '<section class="atlas">%s</section>'
+                           % atlas.summary_html(atlas.summary_statements(series))}
+    except Exception:
+        return {"strip": "", "summary": ""}
+
+
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
 def load_company_index() -> dict:
     """{TICKER: company row} — the rail's lookup for a stored ticker.
 
@@ -280,6 +320,8 @@ def clear_caches() -> None:
     load_tickers.clear()
     load_history_map.clear()
     load_atlas_html.clear()
+    load_atlas_parts.clear()
+    load_coverage.clear()
     load_company_index.clear()
     load_upcoming_html.clear()
     load_benchmarks.clear()

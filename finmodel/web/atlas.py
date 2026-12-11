@@ -282,8 +282,11 @@ CSS = """
 .atlas{margin:0 0 20px}
 .atlas-strip{display:grid;gap:10px;margin:0 0 20px;
   grid-template-columns:repeat(auto-fill,minmax(172px,1fr))}
+/* A hairline box on the page ground, not a raised tile: the approved
+   layout gives the sector card, the summary and the rail panels the same
+   1px rule and no fill, so they read as one family. */
 .ix{border:1px solid var(--line);border-radius:10px;padding:12px 13px 0;
-  overflow:hidden;display:block;background:var(--panel);
+  overflow:hidden;display:block;background:none;
   color:var(--ink);text-decoration:none}
 .ix-n{font-size:11.5px;font-weight:600;margin-bottom:5px;white-space:nowrap;
   overflow:hidden;text-overflow:ellipsis}
@@ -297,14 +300,14 @@ CSS = """
 .ix-m{font-size:10px;color:var(--faint);font-variant-numeric:tabular-nums;
   margin-bottom:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ix-s{margin:0 -13px}
-.atlas-sum{border:1px solid var(--line);border-radius:11px;padding:14px 16px 16px;
-  background:var(--panel)}
+.atlas-sum{border:1px solid var(--line);border-radius:11px;
+  padding:15px 16px;background:none}
 /* Two class names, not one. Streamlit styles headings inside its markdown
    container by element, and a single class loses the specificity contest —
    the panel heading rendered at Streamlit's h2 size, three times the size
    of the same heading on the static page. */
 .atlas .atlas-h{font-size:13px;font-weight:650;letter-spacing:-.01em;
-  margin:0 0 10px;padding:0;line-height:1.4;width:100%;
+  margin:0 0 11px;padding:0;line-height:1.4;width:100%;
   display:flex;justify-content:space-between;align-items:baseline;gap:12px;
   color:var(--ink);font-family:inherit}
 .atlas .atlas-h em{font-style:normal;font-size:10.5px;font-weight:400;
