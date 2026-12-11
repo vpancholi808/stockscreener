@@ -99,8 +99,31 @@ def collect(db) -> dict:
                 for r in rows]
 
     stats = db.stats()
+
+    # Ratio coverage, computed once per company at build time rather than
+    # shipped as a rule and a reducer. Unlike the rail's lists it depends
+    # on nothing the browser knows, so this is the atlas.py pattern: the
+    # aggregation runs here and the page receives the answer. Only the two
+    # things that vary are embedded — 497 companies of full markup would
+    # be a megabyte of duplicated spans.
+    from finmodel.web import ratios as _ratios
+    cover = {}
+    for r in rows:
+        cik = str(r.get("cik"))
+        try:
+            cover[cik] = _ratios.compact(_ratios.coverage(
+                r, hist_by_cik.get(cik, []), None,
+                serve_market_data=SERVE_MARKET_DATA))
+        except Exception:
+            # A panel failing must not take down the build.
+            continue
+
     return {
         "companies": rows,
+        "coverage": cover,
+        "coverage_names": list(_ratios.CATEGORY_NAMES),
+        "coverage_total": _ratios.PER_CATEGORY,
+        "coverage_why": dict(_ratios.REASON_LABEL),
         "history": hist_by_cik,
         "benchmarks": bench_by_sector,
         "stats": {k: (v if not hasattr(v, "item") else v.item())
@@ -146,6 +169,23 @@ _ATLAS_PAGE_CSS = """
 .atlas-main{min-width:0}
 .atlas-note{margin:10px 2px 18px;color:var(--faint);font-size:11.5px;
   line-height:1.55;max-width:95ch}
+"""
+
+# The company view's own chrome: a KPI tile row and a tab bar over panes,
+# to the approved shapes. The cards, tables and the coverage grid come
+# from web/detail.py and web/ratios.py, which the Streamlit page also
+# uses, so the two surfaces cannot draw a different company page.
+_DETAIL_CSS = """
+.cotabs{display:flex;gap:26px;border-bottom:1px solid var(--line);
+  margin:18px 0 0;overflow-x:auto}
+.cotabs button{background:none;border:0;border-bottom:2px solid transparent;
+  color:var(--mute);font:inherit;font-size:13.5px;padding:12px 1px;
+  cursor:pointer;margin-bottom:-1px;white-space:nowrap}
+.cotabs button:hover{color:var(--ink)}
+.cotabs button[aria-selected=true]{color:var(--ink);
+  border-bottom-color:var(--accent)}
+.copane{padding-top:22px}
+.copane[hidden]{display:none}
 """
 
 TEMPLATE = """<!doctype html>
@@ -224,7 +264,7 @@ svg.hero{color:var(--ink);display:block}
 .lg{display:flex;gap:18px;font-size:10.5px;color:var(--faint);margin:-2px 0 4px}
 .lg span{display:inline-flex;align-items:center;gap:6px}
 .sw{width:9px;height:9px;border-radius:2px;background:currentColor;opacity:.16}
-.swl{width:12px;height:2px;background:currentColor;border-radius:2px}
+.swl{width:12px;height:2px;background:var(--up);border-radius:2px}
 .db h3{font-size:10px;font-weight:650;letter-spacing:.1em;text-transform:uppercase;
   color:var(--faint);margin:26px 0 11px;padding-bottom:7px;
   border-bottom:1px solid var(--line)}
@@ -273,7 +313,10 @@ td.tick{font-weight:600}
   position:relative;min-width:54px}
 .bar i{position:absolute;inset:0 auto 0 0;background:var(--accent);
   border-radius:3px}
-.pos{color:var(--good)} .neg{color:var(--bad)}
+/* `--good`/`--bad` were names from a palette that no longer exists, so
+   these two rules painted nothing. They resolve to tokens now. */
+.pos{color:var(--up)} .neg{color:var(--down)}
+.lowhint{font-size:9.5px;color:var(--faint);margin-left:7px}
 dialog{color:var(--ink);max-width:880px;width:calc(100% - 32px);padding:0;
   background:var(--glass-2)}
 dialog::backdrop{background:rgba(0,0,0,.45);
@@ -313,18 +356,23 @@ summary{cursor:pointer;color:var(--accent)}
   <div class="stats" id="stats"></div>
 </header>
 
-<!-- Sector strip and market summary, rendered at build time rather than
-     from the embedded JSON. The aggregation is a scan of the whole filing
-     history and its result is the same for every visitor, so computing it
-     once here is cheaper than shipping the rows and a reducer to each
-     browser. If the strip is absent the page below is unaffected. -->
-__ATLAS__
+<!-- Sector strip, rendered at build time rather than from the embedded
+     JSON. The aggregation is a scan of the whole filing history and its
+     result is the same for every visitor, so computing it once here is
+     cheaper than shipping the rows and a reducer to each browser. If the
+     strip is absent the page below is unaffected. -->
+__ATLASSTRIP__
 
-<!-- Two columns: the screener keeps the width it had, and the rail carries
-     the lists and the filing calendar. One column below 1100px, with the
-     rail under the table rather than squeezed beside it. -->
+<!-- Two columns, and the split starts HERE — directly under the strip, not
+     under the market summary. The summary is the first card of the main
+     column, so the rail runs beside it as well as beside the table; with
+     the summary full width above the grid the rail began level with the
+     table's first row and the top of the page had a 316px hole in it.
+     One column below 1100px, with the rail under the table rather than
+     squeezed beside it. -->
 <div class="atlas-grid">
 <div class="atlas-main">
+__ATLASSUM__
 <div class="tools">
   <input type="search" id="q" placeholder="Ticker or company" aria-label="Search">
   <select id="sector"><option value="">All sectors</option></select>
@@ -610,13 +658,15 @@ function heroChart(hist, w=760, h=170, pad=22){
          +bw.toFixed(1)+'" height="'+bh.toFixed(1)+'" rx="1.5" class="gl-l1"/>';
     pts.push([cx, ih - fcf[i]/hi*ih + 6]); });
   const line = pts.map(a=>a[0].toFixed(1)+','+a[1].toFixed(1)).join(' ');
+  // The overlaid series takes the `up` token, as the approved company
+  // page draws it; currentColor here is page ink and the two series then
+  // differ only by shape.
   const dots = pts.map(a=>'<circle cx="'+a[0].toFixed(1)+'" cy="'+a[1].toFixed(1)
-    +'" r="2.6" fill="currentColor"/>').join('');
+    +'" r="2.6" class="dot"/>').join('');
   const labs = yrs.map((y,i)=>'<text x="'+(pad+step*i+step/2).toFixed(1)+'" y="'+(h-6)
     +'" text-anchor="middle" class="ax">FY'+String(y).slice(2)+'</text>').join('');
   return '<svg class="hero" viewBox="0 0 '+w+' '+h+'" width="100%" height="'+h+'">'
-    +bars+'<polyline points="'+line+'" fill="none" stroke="currentColor" '
-    +'stroke-width="1.8" stroke-linejoin="round"/>'+dots+labs+'</svg>';
+    +bars+'<polyline points="'+line+'" class="mline"/>'+dots+labs+'</svg>';
 }
 
 function deviation(v, b, w=120, lowerIsBetter=false){
@@ -676,56 +726,81 @@ function detail(cik) {
     + ' applicable checks</span> · ' + esc(r.sector || '')
     + ' · FY' + r.fiscal_year + ' as filed';
 
-  const kpi = (k,v,d) => '<div class="kpi"><span class="k">'+k+'</span>'
-    + '<span class="v">'+v+'</span>' + (d?'<span class="d">'+d+'</span>':'') + '</div>';
-  let html = '<div class="kpis">'
-    + kpi('Revenue', fmt.money(r.revenue), fmt.pct(r.revenue_growth)+' YoY')
-    + kpi('Free cash flow', fmt.money(r.fcf), fmt.pct(r.fcf_margin)+' margin')
-    + kpi('Operating margin', fmt.pct(r.operating_margin))
-    + kpi('Return on capital', fmt.pct(r.roic))
-    + kpi('Sector rank', r.sector_percentile==null ? '—'
-        : Math.round(r.sector_percentile*100)+'%')
+  // The four-tile KPI row, to the approved shape: one grid hairlined
+  // apart rather than four boxes, so the rules are single-width.
+  const kpi = (k,v,d,c) => '<div class="k"><div class="k-l">'+k+'</div>'
+    + '<div class="k-v">'+v+'</div><div class="k-s '+(c||'')+'">'
+    + (d||'')+'</div></div>';
+  let ov = '<div class="co-kpi">'
+    + kpi('Revenue', fmt.money(r.revenue),
+        r.revenue_growth==null ? '' : fmt.pct(r.revenue_growth)+' year over year',
+        (r.revenue_growth||0) >= 0 ? 'up' : 'down')
+    + kpi('FCF margin', fmt.pct(r.fcf_margin),
+        r.fcf==null ? '' : fmt.money(r.fcf)+' free cash flow')
+    + kpi('ROIC', fmt.pct(r.roic),
+        r.roe==null ? '' : 'ROE '+fmt.pct(r.roe))
+    + kpi('Health', (r.health_passed==null||!r.health_total) ? ''
+        : r.health_passed+' / '+r.health_total,
+        r.health_total ? r.health_total+' checks applicable' : '')
     + '</div>';
 
   // The anchor visual is revenue against free cash flow, not price. This
   // site does not serve prices, and for a fundamentals tool that is the
   // more honest anchor anyway.
-  if (hist.length > 1) html += heroChart(hist)
+  if (hist.length > 1) ov += heroChart(hist)
     + '<div class="lg"><span><i class="sw"></i>Revenue</span>'
     + '<span><i class="swl"></i>Free cash flow</span></div>';
 
-  html += '<h3>Health scorecard</h3><div class="checks">';
+  // Ratio coverage, computed at build time from the schema and this
+  // company's own row. Never a written-down number.
+  ov += ratioCoverage(cik);
+
+  let healthPane = '<h3>Health scorecard</h3><div class="checks">';
   D.thresholds.forEach(([k, label, cmp, t, kind]) => {
     const v = r[k], f = kind==='pct' ? fmt.pct : fmt.x;
     // An absent input is N/A, never a failure: a lender reports no gross
     // profit and is not thereby unhealthy.
     const st = v==null ? null : (cmp==='ge' ? v>=t : v<=t);
-    html += '<div class="chk '+(st===null?'na':st?'pass':'fail')+'">'
+    healthPane += '<div class="chk '+(st===null?'na':st?'pass':'fail')+'">'
       + '<span class="dot">'+(st===null?'·':st?'●':'○')+'</span>'
       + '<span class="cn">'+label+'</span>'
       + '<span class="cv">'+(v==null?'n/a':f(v))+'</span>'
       + '<span class="ct">'+(cmp==='ge'?'≥ ':'≤ ')+f(t)+'</span></div>';
   });
-  html += '</div>';
+  healthPane += '</div>';
 
+  let html = '';
   if (hist.length) {
-    const keys = [['revenue','Revenue'],['gross_profit','Gross profit'],
-      ['operating_income','Operating income'],['net_income','Net income'],
-      ['ebitda','EBITDA'],['operating_cash_flow','Operating cash flow'],
-      ['capex','Capital expenditure'],['fcf','Free cash flow'],
-      ['total_assets','Total assets'],['total_equity','Total equity'],
-      ['total_debt','Total debt']];
+    // (field, label, lowerIsBetter). Colour marks the FAVOURABLE
+    // direction, not the increase: the obvious rule paints a rising debt
+    // column green, which reads as "good" to anyone scanning it. Any row
+    // added here needs its polarity decided explicitly — cost of goods
+    // sold, interest expense, total liabilities and the share count would
+    // all take the flag.
+    const keys = [['revenue','Revenue',false],['gross_profit','Gross profit',false],
+      ['operating_income','Operating income',false],['net_income','Net income',false],
+      ['ebitda','EBITDA',false],['operating_cash_flow','Operating cash flow',false],
+      ['capex','Capital expenditure',true],['fcf','Free cash flow',false],
+      ['total_assets','Total assets',false],['total_equity','Total equity',false],
+      ['total_debt','Total debt',true]];
     html += '<h3>Financial statements</h3><table class="mini"><tr><th></th>'
       + hist.map(h=>'<th class="r">FY'+String(h.fiscal_year).slice(2)+'</th>').join('')
-      + '<th class="r">YoY</th><th></th></tr>'
-      + keys.map(([k,label]) => {
+      + '<th></th></tr>'
+      + keys.map(([k,label,lower]) => {
           const vs = hist.map(h=>h[k]);
-          const a = vs[vs.length-2], b = vs[vs.length-1];
-          const yoy = (a==null||b==null||a===0) ? '—'
-            : (((b-a)/Math.abs(a)*100>=0?'+':'') + ((b-a)/Math.abs(a)*100).toFixed(0) + '%');
-          return '<tr><td>'+label+'</td>'
-            + hist.map(h=>'<td class="r">'+fmt.money(h[k])+'</td>').join('')
-            + '<td class="r yoy">'+yoy+'</td>'
+          if (vs.every(v => v == null)) return '';
+          const cells = vs.map((v, i) => {
+            let cls = 'r';
+            const prev = i ? vs[i-1] : null;
+            if (i && v != null && prev != null && v !== prev)
+              cls += ((lower ? v < prev : v > prev) ? ' pos' : ' neg');
+            // An absent figure is an EMPTY cell, never a dash standing in
+            // for a number in a column that is read down.
+            return '<td class="'+cls+'">'+(v==null?'':fmt.money(v))+'</td>';
+          }).join('');
+          return '<tr><td>'+label
+            + (lower ? '<span class="lowhint">lower is better</span>' : '')
+            + '</td>' + cells
             + '<td class="g">'+spark(cik,k,46,14)+'</td></tr>';
         }).join('') + '</table>';
   }
@@ -736,8 +811,9 @@ function detail(cik) {
     ['revenue_growth','Revenue growth','pct'],
     ['net_debt_to_ebitda','Net debt / EBITDA','x']]
     .filter(([k]) => bench[k] && bench[k].median != null && r[k] != null);
+  let peers = '';
   if (cmps.length) {
-    html += '<h3>Position within ' + esc(r.sector || 'sector') + '</h3><table class="mini">'
+    peers += '<h3>Position within ' + esc(r.sector || 'sector') + '</h3><table class="mini">'
       + cmps.map(([k,label,kind]) => {
           const f = kind==='pct' ? fmt.pct : fmt.x;
           return '<tr><td>'+label+'</td><td class="r">'+f(r[k])+'</td>'
@@ -747,14 +823,90 @@ function detail(cik) {
         }).join('') + '</table>';
   }
 
-  if (cmps.length) html += '<p class="dim">Bars are centred on the sector '
+  if (cmps.length) peers += '<p class="dim">Bars are centred on the sector '
     + 'median; one interquartile range is a quarter of the track. '
     + '<b>Descriptive colours: neither a signal nor a recommendation.</b></p>';
-  html += '<p class="dim pad">This page reports what the filed figures show. ' +
-    'It contains no buy, sell or hold recommendation, and none should be inferred.</p>';
-  document.getElementById('dbody').innerHTML = html;
+
+  // The tab bar, to the approved layout. Two panes have no data source
+  // and say so in the pane: quarterly figures need a parser that does not
+  // exist and an events feed needs a provider that is not wired. Neither
+  // gets invented rows to fill it.
+  const panes = [
+    ['Overview', ov],
+    ['Analysis', peers || gap('No sector comparison available',
+      'A benchmark is reported only where the sector has enough '
+      + 'constituents carrying the metric; a median over three companies '
+      + 'is noise.')],
+    ['Earnings', gap('Quarterly figures are not parsed yet',
+      'The pipeline reads annual 10-K periods only, so there is no quarter '
+      + 'to report, no comparison against consensus and no '
+      + 'trailing-twelve-month figure. The 10-Q data sits in the same EDGAR '
+      + 'companyfacts payload already being fetched; what is missing is a '
+      + 'quarterly period parser in statements.py and somewhere to store '
+      + 'the rows.')],
+    ['Financials', html || gap('No filed history stored',
+      'This company has no annual history rows in the loaded dataset.')],
+    ['Events', gap('No events source is connected',
+      'Earnings dates, dividend and split dates and economic releases each '
+      + 'come from a different feed, and none is wired into the schema. The '
+      + 'derived filing windows on the screener\u2019s rail are the only '
+      + 'dated rows this project can produce from filings alone.')],
+    ['Health', healthPane]
+  ];
+  const bar = '<div class="cotabs" id="cotabs">' + panes.map((p, i) =>
+    '<button type="button" data-pane="' + i + '"'
+    + (i ? '' : ' aria-selected="true"') + '>' + p[0] + '</button>').join('')
+    + '</div>';
+  const body = panes.map((p, i) => '<div class="copane" data-pane="' + i
+    + '"' + (i ? ' hidden' : '') + '>' + p[1] + '</div>').join('');
+
+  document.getElementById('dbody').innerHTML = bar + body
+    + '<p class="dim pad">This page reports what the filed figures show. '
+    + 'It contains no buy, sell or hold recommendation, and none should be '
+    + 'inferred.</p>';
   document.getElementById('dlg').showModal();
 }
+
+// A pane with no data source, saying so plainly.
+function gap(title, body){
+  return '<div class="co-gap"><h3>' + esc(title) + '</h3><p>' + esc(body)
+    + '</p></div>';
+}
+
+// Ratio coverage: eight categories, each out of ten named ratios defined
+// once in finmodel/web/ratios.py. The counts are COMPUTED at build time
+// from the schema and the company's own row, and a category that is empty
+// names WHY — a column this schema never had is a different problem from
+// a licence gate, and both are different from a filer that did not report.
+function ratioCoverage(cik){
+  const got = (D.coverage || {})[String(cik)];
+  if (!got) return '';
+  const total = D.coverage_total, names = D.coverage_names || [];
+  const cells = got.map((c, i) => {
+    let segs = '';
+    for (let j = 0; j < total; j++) segs += '<i class="' + (j < c[0] ? 'on' : '') + '"></i>';
+    const note = (!c[0] && c[1])
+      ? '<b> \u00b7 ' + esc((D.coverage_why || {})[c[1]] || c[1]) + '</b>' : '';
+    return '<div class="rc"><div class="rc-n">' + esc(names[i] || '')
+      + '</div><div class="rc-b">' + segs + '</div><div class="rc-c">'
+      + c[0] + ' of ' + total + note + '</div></div>';
+  }).join('');
+  return '<div class="cp"><div class="cp-h" role="heading" aria-level="2">'
+    + '<span>Ratio coverage</span><em>what this page can compute today</em>'
+    + '</div><div class="rgrid">' + cells + '</div></div>';
+}
+
+// Switching panes is a class flip, not a rerender: the dialog's content is
+// already built, and rebuilding it on a tab click would redraw every SVG.
+document.addEventListener('click', ev => {
+  const btn = ev.target.closest ? ev.target.closest('.cotabs [data-pane]') : null;
+  if (!btn) return;
+  const i = btn.getAttribute('data-pane');
+  document.querySelectorAll('.cotabs [data-pane]').forEach(
+    b => b.setAttribute('aria-selected', b === btn ? 'true' : 'false'));
+  document.querySelectorAll('.copane[data-pane]').forEach(
+    p => { p.hidden = p.getAttribute('data-pane') !== i; });
+});
 
 document.getElementById('csv').onclick = () => {
   const keys = COLS.map(c => c[0]);
@@ -834,8 +986,12 @@ routeFromHash();
 """
 
 
-def atlas_section(db) -> str:
-    """The Market Atlas strip, or nothing at all.
+def atlas_sections(db) -> tuple[str, str]:
+    """(sector strip, market summary) as two separate blocks.
+
+    They are rendered into different places: the strip spans the page and
+    the summary is the first card of the left column, so the rail starts
+    beside the summary rather than below it. One read serves both.
 
     Decoration over a screener that stands on its own, so a failure here
     costs the strip and not the build: `atlas.from_database` swallows the
@@ -843,16 +999,20 @@ def atlas_section(db) -> str:
     """
     from finmodel.web import atlas
     series = atlas.from_database(db)
-    body = atlas.atlas_html(series)
-    if not body:
-        return ""
-    return (body + '<p class="atlas-note">Each card is the median '
-            'free-cash-flow margin across that sector’s filers, by '
-            'fiscal year. A year counts only where at least %d constituents '
-            'have filed it, so the span and the filer count differ between '
-            'cards — fiscal years do not align. A dotted rule marks zero '
-            'wherever a sector’s median goes negative.</p>'
-            % atlas.MIN_FILERS)
+    if not series:
+        return "", ""
+    strip = '<section class="atlas">%s</section>' % atlas.strip_html(series)
+    summary = (
+        '<section class="atlas">%s</section>'
+        '<p class="atlas-note">Each card above is the median '
+        'free-cash-flow margin across that sector’s filers, by '
+        'fiscal year. A year counts only where at least %d constituents '
+        'have filed it, so the span and the filer count differ between '
+        'cards — fiscal years do not align. A dotted rule marks zero '
+        'wherever a sector’s median goes negative.</p>'
+        % (atlas.summary_html(atlas.summary_statements(series)),
+           atlas.MIN_FILERS))
+    return strip, summary
 
 
 def rail_section(db) -> str:
@@ -879,22 +1039,25 @@ def rail_section(db) -> str:
 
 
 def build(db, title: str) -> str:
-    from finmodel.web import atlas as _atlas, rail as _rail
+    from finmodel.web import (atlas as _atlas, detail as _detail,
+                              rail as _rail, ratios as _ratios)
 
     data = collect(db)
     payload = json.dumps(data, separators=(",", ":"), allow_nan=False)
     # </script> inside the JSON would terminate the block early.
     payload = payload.replace("</", "<\\/")
+    _strip, _summary = atlas_sections(db)
     return (TEMPLATE
             .replace("__TITLE__", title)
-            .replace("__ATLAS__", atlas_section(db))
+            .replace("__ATLASSTRIP__", _strip)
+            .replace("__ATLASSUM__", _summary)
             .replace("__RAILJS__", _rail.rail_js())
             .replace("__RAIL__", rail_section(db))
             .replace("__DATA__", payload)
             .replace("__LIGHT__", _tok.css_vars_compat(False))
             .replace("__DARK__", _tok.css_vars_compat(True))
             .replace("__ATLASCSS__", _atlas.CSS + _ATLAS_PAGE_CSS
-                     + _rail.CSS)
+                     + _rail.CSS + _ratios.CSS + _detail.CSS + _DETAIL_CSS)
             .replace("__GLYPHCSS__", _GLYPH_CSS))
 
 

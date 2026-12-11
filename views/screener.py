@@ -67,6 +67,57 @@ table.screener .sc b{font-weight:500;font-size:12px;margin-left:8px;
 table.screener .g{line-height:0}
 """
 
+# --------------------------------------------------------------------------
+# The two-column split and the rail's own chrome.
+#
+# Streamlit sizes columns by RATIO, so a rail set by weight grows with the
+# window: measured at 1920px it reached 417px against the approved 316.
+# The column is therefore pinned in CSS, anchored on a marker element
+# inside it rather than on nth-child, which would move the moment a column
+# was added. `:has()` is how a parent is reached from that marker.
+#
+# Everything else here exists because stock widgets cannot reach the
+# approved density: a full-width text input and two buttons per panel is
+# roughly 120px of chrome under a 90px table.
+# --------------------------------------------------------------------------
+_SPLIT_CSS = """
+[data-testid="stColumn"]:has(.rail-anchor){
+  flex:0 0 316px!important;width:316px!important;min-width:316px!important;
+  max-width:316px!important}
+[data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .rail-anchor)
+  > [data-testid="stColumn"]:not(:has(.rail-anchor)){
+  flex:1 1 0!important;min-width:0!important;max-width:none!important}
+@media (max-width:1100px){
+  [data-testid="stColumn"]:has(.rail-anchor){
+    flex:1 1 100%!important;width:100%!important;min-width:0!important;
+    max-width:none!important}
+}
+.rail-anchor{display:block;height:0;overflow:hidden}
+/* One bordered card per panel, holding the markup AND the controls, so
+   the add row sits inside the frame as it does on the static page. */
+[class*="st-key-railbox_"]{border:1px solid var(--line);border-radius:11px;
+  background:var(--panel);padding:13px 0 0;margin-bottom:16px;gap:0;
+  overflow:hidden}
+[class*="st-key-railadd_"]{border-top:1px solid var(--hair);
+  padding:7px 10px 7px;gap:.3rem;align-items:center}
+[class*="st-key-railadd_"] [data-testid="stElementContainer"]{
+  margin-bottom:0}
+[class*="st-key-railadd_"] [data-testid="stTextInput"] label{display:none}
+[class*="st-key-railadd_"] [data-testid="stTextInputRootElement"],
+[class*="st-key-railadd_"] .react-aria-TextField>div{
+  min-height:28px;height:28px;border-radius:7px;border:1px solid var(--line);
+  background:none}
+[class*="st-key-railadd_"] input{font-size:12px!important;padding:3px 8px!important;
+  height:26px!important}
+[class*="st-key-railadd_"] button{min-height:28px!important;height:28px!important;
+  padding:0 10px!important;border-radius:7px!important;font-size:12px!important;
+  border:1px solid var(--line)!important;background:none!important;
+  color:var(--mute)!important;white-space:nowrap}
+[class*="st-key-railadd_"] button:hover{color:var(--ink)!important;
+  border-color:var(--mute)!important}
+[class*="st-key-railadd_"] button p{font-size:12px!important;margin:0}
+"""
+
 
 def _table_html(df: "pd.DataFrame") -> str:
     """The screener as one grouped, glyph-rendered table."""
@@ -209,17 +260,15 @@ c5.metric("Backend", ui.backend_name())
 # every sparkline missing while the generated markup was perfectly correct
 # and every test passed.
 # --------------------------------------------------------------------------
-_atlas = ui.load_atlas_html()
-if _atlas:
-    st.markdown(f"<style>{G.CSS}{A.CSS}</style>{_atlas}",
-                unsafe_allow_html=True)
-    st.caption(
-        "Each card is the **median free-cash-flow margin** across that "
-        f"sector's filers, by fiscal year. A year counts only where at least "
-        f"{A.MIN_FILERS} constituents have filed it, so the span and the "
-        "filer count differ between cards — fiscal years do not align. A "
-        "dotted rule marks zero wherever a sector's median goes negative."
-    )
+st.markdown(f"<style>{G.CSS}{A.CSS}{R.CSS}{_SPLIT_CSS}</style>",
+            unsafe_allow_html=True)
+
+# The strip stays full width above the split; the summary moves into the
+# main column below, so the rail runs beside the summary and the table
+# rather than starting level with the table's first row.
+_atlas = ui.load_atlas_parts()
+if _atlas.get("strip"):
+    st.markdown(_atlas["strip"], unsafe_allow_html=True)
 
 # --------------------------------------------------------------------------
 # filters
@@ -318,14 +367,23 @@ table = df[[k for k, _ in shown]]
 # the same module — shipping a panel on one surface and not the other is
 # the mistake this project has made twice.
 # --------------------------------------------------------------------------
-# The sketch's rail is 316px. Streamlit sizes columns by ratio inside the
-# content area, so the weight is set to land near that at a normal window
-# and the panels are written to survive narrower: measured at a 1280px
-# window with the sidebar open, 3:1 gave a 173px rail and clipped the last
-# reading off every row.
-main_col, rail_col = st.columns([3, 1.2], gap="medium")
+# The weights are only a fallback: `_SPLIT_CSS` pins the rail column to
+# 316px off the anchor inside it, because a ratio grows with the window
+# and the approved rail does not.
+main_col, rail_col = st.columns([3, 1], gap="medium")
 
 with main_col:
+    if _atlas.get("summary"):
+        st.markdown(_atlas["summary"], unsafe_allow_html=True)
+        st.caption(
+            "Each card above is the **median free-cash-flow margin** across "
+            f"that sector's filers, by fiscal year. A year counts only where "
+            f"at least {A.MIN_FILERS} constituents have filed it, so the span "
+            "and the filer count differ between cards — fiscal years do not "
+            "align. A dotted rule marks zero wherever a sector's median goes "
+            "negative."
+        )
+
     left, right = st.columns([3, 1])
     with left:
         st.subheader(f"{total:,} match" + ("" if total == 1 else "es")
@@ -365,7 +423,8 @@ with main_col:
 # panels says so rather than implying it syncs.
 # --------------------------------------------------------------------------
 with rail_col:
-    st.markdown(f"<style>{G.CSS}{R.CSS}</style>", unsafe_allow_html=True)
+    # The marker `_SPLIT_CSS` pins the column off. It draws nothing.
+    st.markdown('<span class="rail-anchor"></span>', unsafe_allow_html=True)
 
     _index = {}
     try:
@@ -375,43 +434,56 @@ with rail_col:
     _lists = R.SessionLists(st.session_state, known=_index.keys())
 
     for _kind in (R.PORTFOLIO, R.WATCHLIST):
-        # The panel markup is written into a slot created BEFORE the
-        # widgets below it, so the add controls read underneath the table
-        # while the list they change is drawn after they have run. Writing
-        # the panel first would show the previous run's list.
-        _slot = st.container()
-        # The input takes the full width and the two buttons share the row
-        # below it. Three controls side by side in a 316px rail truncates
-        # the labels to "A…" and "R…", which is what the first attempt
-        # rendered.
-        _typed = st.text_input(
-            f"Add to {R.TITLES[_kind]}", key=f"rail_in_{_kind}",
-            placeholder="Ticker", label_visibility="collapsed")
-        _c2, _c3 = st.columns(2)
-        _msg = ""
-        if _c2.button("Add", key=f"rail_add_{_kind}", width="stretch"):
-            if not R.normalise(_typed):
-                _msg = "Type a ticker first."
-            elif not _lists.add(_kind, _typed):
-                # Rejected, and which reason it was: an unknown ticker must
-                # not be stored, because a stored ticker with no data draws
-                # a row of blanks that reads as missing data, not a typo.
-                _t = R.normalise(_typed)
-                if _t not in _index:
-                    _msg = f"{_t} is not in this dataset."
-                elif _t in _lists.list(_kind):
-                    _msg = f"{_t} is already on the list."
-                else:
-                    _msg = f"The list is full at {R.MAX_TICKERS}."
-        if _c3.button("Remove", key=f"rail_del_{_kind}", width="stretch"):
-            if not _lists.remove(_kind, _typed):
-                _msg = f"{R.normalise(_typed) or 'That ticker'} is not on the list."
-        with _slot:
-            st.markdown(
-                R.list_panel(_kind, R.rows_for(_index, _lists.list(_kind)),
-                             href_fmt="company?ticker={t}", add_form=False,
-                             message=_msg, removable=False),
-                unsafe_allow_html=True)
+        # One bordered card per panel, holding the table AND the control
+        # row, so the add affordance sits inside the frame exactly as the
+        # static page's `<form class="rl-add">` does.
+        with st.container(key=f"railbox_{_kind}"):
+            # The markup is written into a slot created BEFORE the widgets
+            # below it, so the controls read underneath the table while the
+            # list they change is drawn after they have run. Writing the
+            # panel first would show the previous run's list.
+            _slot = st.container()
+            # One line: a small input and two icon-width controls. The
+            # earlier pair of full-width buttons was 120px of chrome under
+            # a 90px table and read as a form rather than a panel. The
+            # keys are unchanged because they are the behaviour contract
+            # the rail's tests hold it to.
+            with st.container(key=f"railadd_{_kind}", horizontal=True,
+                              vertical_alignment="center"):
+                _typed = st.text_input(
+                    f"Add to {R.TITLES[_kind]}", key=f"rail_in_{_kind}",
+                    placeholder="Ticker", label_visibility="collapsed")
+                _msg = ""
+                _add = st.button("+", key=f"rail_add_{_kind}",
+                                 help=f"Add to {R.TITLES[_kind]}")
+                _del = st.button("×", key=f"rail_del_{_kind}",
+                                 help=f"Remove from {R.TITLES[_kind]}")
+            if _add:
+                if not R.normalise(_typed):
+                    _msg = "Type a ticker first."
+                elif not _lists.add(_kind, _typed):
+                    # Rejected, and which reason it was: an unknown ticker
+                    # must not be stored, because a stored ticker with no
+                    # data draws a row of blanks that reads as missing data
+                    # rather than as a typo.
+                    _t = R.normalise(_typed)
+                    if _t not in _index:
+                        _msg = f"{_t} is not in this dataset."
+                    elif _t in _lists.list(_kind):
+                        _msg = f"{_t} is already on the list."
+                    else:
+                        _msg = f"The list is full at {R.MAX_TICKERS}."
+            if _del and not _lists.remove(_kind, _typed):
+                _msg = (f"{R.normalise(_typed) or 'That ticker'} is not on "
+                        "the list.")
+            with _slot:
+                st.markdown(
+                    R.list_panel(_kind,
+                                 R.rows_for(_index, _lists.list(_kind)),
+                                 href_fmt="company?ticker={t}",
+                                 add_form=False, message=_msg,
+                                 removable=False, frame=False),
+                    unsafe_allow_html=True)
 
     # Upcoming: whatever the event providers returned, or a plain statement
     # of which one it is waiting on. Never a sample row.

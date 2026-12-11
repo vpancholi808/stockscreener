@@ -579,6 +579,115 @@ discarded at the DB boundary.
   what makes that an honest empty state instead of a traceback on the
   screener.
 
+## The company page: identity, tabs and ratio coverage (web/detail.py)
+
+The company page is one layout on both surfaces — `views/company.py` under
+Streamlit and the `#c/TICKER` view on the static site — and
+`finmodel/web/detail.py` holds the markup for both, the way atlas.py and
+rail.py already do. Tested by `test_ratios.py` plus the browser checks in
+`test_web.py` and `test_streamlit.py`.
+
+- **Colour marks the FAVOURABLE direction, not the increase.** In the
+  statement table a rise is green for revenue and red for debt.
+  `detail.STATEMENTS` carries a `lower` flag per row and the flagged rows
+  print a quiet "lower is better" beside the label. The obvious rule —
+  colour the increase — paints a rising debt column green, which reads as
+  "good" to anyone scanning it, and it shipped that way in a layout mock.
+  A row added to that table must have its polarity decided explicitly:
+  cost of goods sold, interest expense, total liabilities and the diluted
+  share count would all take the flag.
+- **An absent figure is an EMPTY cell.** `detail._money`/`_pct`/`_x`
+  return "" where `ui.fmt_*` return "—". In a column that is read down, a
+  dash is a value; the table's job is to be scanned.
+- **There is no price chart and must not be.** The schema has no price
+  history table at all, so the only series available to draw would be
+  invented. The anchor visual is a filed metric with the operating margin
+  over it, and the margin keeps its own scale because a percentage against
+  a currency axis would otherwise sit flat on the baseline.
+- **A tab with no data source says so, in the pane.** Earnings needs a
+  quarterly period parser that does not exist and Events needs a provider
+  that is not wired; `detail.GAPS` states both. Neither gets sample rows,
+  which is the same rule the Upcoming panel follows.
+- **Streamlit's widgets are restyled, not designed around.** The tab bar,
+  the chart's metric select and its span pills are real controls pulled
+  back to the approved chrome through `st-key-*` classes, which Streamlit
+  emits from the widget key and which therefore survive an emotion-hash
+  change. Dead chrome would be worse than no chrome, so every control
+  does something.
+- **Streamlit's markdown container is 16px/1.6.** The approved body is
+  13px/1.45, so the cards, the KPI tiles, the coverage grid and the tables
+  set both explicitly. Without that every row of every card is two pixels
+  taller than the layout that was signed off, which is invisible per row
+  and obvious down a page.
+
+### Ratio coverage is computed, never written down (web/ratios.py)
+
+Eight categories, each scored out of ten named ratios, with a blocked
+category naming WHY it is blocked.
+
+- **The counts come from the row, not from a table of answers.**
+  `coverage()` is handed the company row, its filed history and the market
+  row, and asks of every input: is this a column the schema carries at
+  all, and does THIS filer carry a number in it? A field is "in the
+  schema" exactly when the row dict has the key, because `SELECT *`
+  returns one key per column. Nothing restates the DDL, so a migration
+  that adds `current_assets` to `financial_history` moves the liquidity
+  count on its own — `test_ratios.py` asserts exactly that.
+- **Three blockers, not one.** `needs schema` is a line item concepts.py
+  extracts and the database drops; `needs a price feed` is the licence
+  gate over `market_data`; `not filed` is the company's own disclosure.
+  The mock attached one fixed string with a CSS `::after`, which cannot
+  say two different things in two cells and goes on saying whichever it
+  was after the schema moves.
+- **concepts.py extracts 35 line items and `financial_history` keeps
+  eleven.** That is why liquidity is one ratio (the `current_ratio`
+  carried on `companies`, latest year only) and efficiency is two. The
+  numbers in the layout mock were estimates and were wrong; the panel does
+  not reproduce them.
+- **The closed gate must not name the multiples.** A tooltip reading
+  "Trailing P/E — needs a price feed" puts the withheld layer's vocabulary
+  back on the page, and `test_streamlit.py` greps for exactly those
+  strings with `SERVE_MARKET_DATA` off. Priced ratios are counted, not
+  named.
+- **The static site embeds the answer, not the rule.** Unlike the rail's
+  lists, coverage depends on nothing the browser knows, so `build_site.py`
+  computes it per company at build time and ships `[[count, reason], ...]`
+  — the atlas.py pattern. Full markup for 497 companies would be a
+  megabyte of duplicated spans.
+
+### The split starts under the strip
+
+The approved dashboard puts the two-column split directly below the sector
+strip, so the rail runs beside the market summary as well as the table.
+With the summary full width above the grid the rail began level with the
+table's first row and the top of the page carried a 316px hole.
+`atlas.strip_html` and `atlas.summary_html` are rendered separately for
+that — `build_site.atlas_sections` and `ui.load_atlas_parts` — and
+`atlas_html` is kept for callers that want both.
+
+- **The rail is pinned, not weighted.** Streamlit sizes columns by ratio,
+  so a rail set by weight grows with the window: measured at 1920px it
+  reached 417px against the approved 316. `views/screener.py` pins the
+  column in CSS off a marker element inside it, reached with `:has()`;
+  anchoring on `nth-child` would move the first time a column was added.
+- **The panels are one card holding the controls.** Stock widgets cannot
+  reach the approved density — a full-width text input and two buttons per
+  panel is 120px of chrome under a 90px table — so the markup renders with
+  `frame=False` inside a keyed container that supplies the border, and the
+  add row is a small input with two icon-width controls on one line. The
+  widget KEYS are unchanged, because they are the behaviour contract
+  `test_streamlit.py` holds the rail to.
+- **A card is a hairline on the page ground, not a raised tile.** The
+  sector cards, the summary and the rail panels all carry a 1px rule, an
+  11px radius and no fill.
+
+### The navigation is three pages
+
+`views/frontier.py` and `views/methodology.py` are off `app.PAGES` and
+still on disk, both still tested. Their absence is deliberate;
+`test_streamlit.py` asserts the navigable set and that neither file was
+deleted.
+
 ## Dark is the default (tokens.DEFAULT_DARK)
 
 Every surface renders dark unless the viewer asks for light. The static
