@@ -1,17 +1,16 @@
-"""The Portfolio page: the funnel, the holdings table and the exposures.
+"""The Portfolio page: the holdings table and the exposures.
 
 Markup for the page that `portfolio_builder` feeds, kept here rather than
 in the view for the reason atlas.py, rail.py and detail.py are: one module
 draws it, so a second surface cannot end up drawing a different page.
 
-WHAT THE FUNNEL IS FOR
-----------------------
-`build_portfolio` already returns `universe_size`, `rejected`,
-`eligible_size` and the holdings; nothing displayed them together. A
-reader shown eighteen names has no way to know whether they came from a
-universe of twenty or five hundred, or which filter did the cutting.
-`funnel_html` lays the whole descent out in one column: index universe,
-one row per rejection reason, eligible, held.
+THERE IS NO FUNNEL PANEL
+------------------------
+`build_portfolio` still returns `universe_size`, `rejected` and
+`eligible_size`, and `PortfolioResult` still carries all three — the data
+was never the problem. The "How the universe narrowed" panel that drew
+them was removed on request; nothing here renders it, and a caller that
+wants the descent has the numbers on the result object.
 
 TWO COLOURS THAT CARRY MEANING, AND NOT A THIRD
 -----------------------------------------------
@@ -83,39 +82,6 @@ def kpi_html(items: Sequence[tuple[str, str, str, bool]]) -> str:
            html.escape(sub))
         for lab, val, sub, cap in items)
     return '<div class="bk-kpi">%s</div>' % cells
-
-
-def funnel_html(universe: int, rejected: dict, eligible: int,
-                held: int) -> str:
-    """Index universe → each cut → eligible → held, to one scale.
-
-    Every bar is a fraction of the ORIGINAL universe, so the rows are
-    comparable down the column: a cut of 275 out of 497 is visibly more
-    than half the index and a cut of 9 is visibly nothing.
-    """
-    total = int(universe or 0)
-    if total <= 0:
-        return ""
-    rows = [("Index universe", "every company with a sector", total, "keep")]
-    for reason, n in sorted((rejected or {}).items(), key=lambda kv: -kv[1]):
-        # "Quality filter: roic" -> "Failed roic". The strategy's own name
-        # is already on the page, twice.
-        label = "Failed " + str(reason).split(": ")[-1]
-        rows.append((label, "removed by the strategy filter", int(n), "cut"))
-    rows.append(("Eligible", "passed every filter", int(eligible or 0), "keep"))
-    rows.append(("Held", "after the allocation cap", int(held or 0), "keep"))
-
-    out = []
-    for label, sub, n, kind in rows:
-        pct = 100.0 * n / total
-        out.append(
-            '<div class="fn-r"><div class="fn-l">%s<small>%s</small></div>'
-            '<div class="fn-t"><span class="%s" style="width:%.1f%%"></span>'
-            '</div><div class="fn-n%s">%s%d</div></div>'
-            % (html.escape(label), html.escape(sub), kind, min(pct, 100.0),
-               " mut" if kind == "cut" else "",
-               "−" if kind == "cut" else "", n))
-    return '<div class="fn">%s</div>' % "".join(out)
 
 
 def holdings_html(holdings: Sequence[dict], max_position: Optional[float],
@@ -240,19 +206,6 @@ CSS = """
 .bk-kpi .k-s{font-size:11px;color:var(--faint);margin-top:2px;
   min-height:1.45em}
 .bk-kpi .k-s.cap{color:var(--warn)}
-.fn{display:flex;flex-direction:column;gap:7px;font-size:13px;
-  line-height:1.45}
-.fn-r{display:flex;align-items:center;gap:11px}
-.fn-l{width:166px;font-size:12px;color:var(--ink);flex:none;line-height:1.3}
-.fn-l small{color:var(--faint);display:block;font-size:10.5px}
-.fn-t{flex:1;height:17px;background:var(--hair);border-radius:2px;
-  position:relative;overflow:hidden;min-width:0}
-.fn-t span{position:absolute;left:0;top:0;bottom:0;border-radius:2px}
-.fn-t span.keep{background:var(--mute);opacity:.55}
-.fn-t span.cut{background:var(--down);opacity:.34}
-.fn-n{width:52px;text-align:right;font-variant-numeric:tabular-nums;
-  font-size:12px;flex:none;color:var(--ink)}
-.fn-n.mut{color:var(--faint)}
 .bk-scroll{overflow-x:auto;max-width:100%}
 table.bk-t .tk{font-weight:600;font-size:12px;width:1%;white-space:nowrap}
 table.bk-t .nm{color:var(--ink);white-space:nowrap;overflow:hidden;
@@ -301,6 +254,5 @@ table.bk-t .bk-h .gl-health i{width:5px;height:11px}
 .bk-note{margin-top:22px;font-size:11px;color:var(--faint);line-height:1.7}
 @media (max-width:860px){
   .bk-kpi{grid-template-columns:repeat(2,minmax(0,1fr))}
-  .fn-l{width:120px}
 }
 """
