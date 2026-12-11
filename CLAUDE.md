@@ -579,6 +579,77 @@ discarded at the DB boundary.
   what makes that an honest empty state instead of a traceback on the
   screener.
 
+## Ratio sets: what the screener table is about (web/ratio_sets.py)
+
+A screener with one fixed column set answers one question. The "Ratio
+set" control at the head of the table swaps which metric columns it shows
+AND what it sorts by: Overview, Profitability, Cash flow, Leverage &
+liquidity, Growth, Forensic scores, Valuation. Defined once and used by
+both surfaces — `views/screener.py` renders server-side,
+`build_site.py` injects `spec_json()` into the page's own renderer, the
+same split rail.py uses. Tested by `test_ratio_sets.py`, offline.
+
+- **`lower=True` flips the SORT and nothing else.** Accruals, debt/equity,
+  net debt/EBITDA, the Beneish score and every valuation multiple carry
+  it. It does not flip a colour: colour on this page marks direction (a
+  number rose, a number fell) and overloading it with judgement is what
+  research.py refuses to do. `test_ratio_sets.py` asserts both halves.
+- **A missing reading sorts LAST, in both directions and on both
+  backends.** `NULLS LAST` is Postgres-only and SQLite puts NULL first on
+  ASC, so the first ascending ratio set led with every company that
+  reports no interest coverage at all — which reads as "these are the
+  most fragile names in the index". `Database.screen` orders on
+  `(col IS NULL)` first, which is false-before-true on both engines.
+- **Overview keeps the glyph columns.** The sparklines, margin bullets and
+  threshold marks are the reason that table is not a dataframe, so the set
+  carries `glyphs: True` and the numeric renderer is used for the rest.
+- **Valuation is empty and says why.** Every column in it lives in
+  `market_data`, which models all of them and holds zero rows. A wall of
+  blank cells reads as "no company in the S&P 500 has a P/E", so the set
+  carries a one-line note naming the table, the row count and the licence
+  flag. The option is NOT hidden and NOT disabled: what the dataset cannot
+  answer is as much a fact about it as what it can — the same argument the
+  ratio-coverage panel makes per company.
+- **The sidebar's "Sort by" has a `By ratio set` default** that follows the
+  selected set, including its direction. The explicit choices still
+  override it.
+- **Formatters cannot cross into JavaScript**, so each column ships the
+  NAME of a format and the static page holds one function per name. The
+  set membership and the `lower` flags — the parts that could silently
+  diverge — are injected, not restated.
+
+## The Portfolio page: the funnel and the exposures (web/book.py)
+
+The approved layout: control bar, the strategy's own description, a
+five-tile KPI row, then the funnel and the holdings table beside sector
+exposure and weighted characteristics.
+
+- **"How the universe narrowed" is the centrepiece.** `build_portfolio`
+  has always returned `universe_size`, `rejected` and `eligible_size` and
+  nothing displayed them together. Eighteen names mean one thing out of a
+  universe of twenty and another out of five hundred. Every bar is a
+  fraction of the ORIGINAL universe so the rows are comparable down the
+  column.
+- **Amber means a constraint is binding**, on a position sitting exactly
+  on the position cap and on a sector exactly on the sector cap. That is a
+  different fact from "this is the largest holding", and it is the one a
+  reader needs.
+- **The sector bars are scaled to the CAP, not to 100%.** A full bar means
+  the limit decided the number; scaling to 100% draws a 40% sector that
+  has run into its 40% limit as a bar not quite half full, which reads as
+  headroom at exactly the moment there is none.
+- **The amount column is weight times capital.** It needs no data the page
+  does not have and it is the question every weight column raises. With no
+  capital set the column is omitted rather than printed as zero.
+- **The licence filter matched by SUBSTRING, and "pe" is inside
+  "oPErating".** `weighted_operating_margin` — a filed figure, public
+  domain, nothing to do with a price — was withheld on every deployment,
+  and the page showed a blank cell with no reason. The keys are
+  `weighted_<metric>`, so `_unpriced` compares the metric name whole.
+- **Both tabs render on every run**, so the two download buttons need
+  distinct keys; Streamlit derives an id from the parameters otherwise and
+  refuses the second one.
+
 ## The company page: identity, tabs and ratio coverage (web/detail.py)
 
 The company page is one layout on both surfaces — `views/company.py` under

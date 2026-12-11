@@ -450,6 +450,27 @@ table.co-t .mut{color:var(--faint)}
 """
 
 
+# Streamlit's tab bar, pulled back to the approved shape: 26px apart,
+# 13.5px, a 2px accent rule under the selected one and one hairline under
+# the row. Shared by the company and portfolio pages so the two cannot
+# end up with different tabs; anchored on `data-testid`, which is part of
+# Streamlit's public surface, rather than on a generated emotion hash.
+TABS_CSS = """
+[data-testid="stTabs"] [role="tablist"]{gap:26px;background:none;
+  border-bottom:1px solid var(--line);margin-bottom:0}
+[data-testid="stTabs"] [data-testid="stTab"]{height:auto;padding:12px 1px;
+  background:none;color:var(--mute)}
+[data-testid="stTabs"] [data-testid="stTab"] p{font-size:13.5px!important;
+  margin:0;line-height:1.4}
+[data-testid="stTabs"] [data-testid="stTab"]:hover{color:var(--ink)}
+[data-testid="stTabs"] [data-testid="stTab"][aria-selected="true"]{
+  color:var(--ink)}
+[data-testid="stTabs"] .react-aria-SelectionIndicator{
+  background:var(--accent)!important;height:2px}
+[data-testid="stTabs"] [role="tabpanel"]{padding-top:22px}
+"""
+
+
 def hero_chart(rows: Sequence[dict], metric: str = "revenue",
                line: str = "operating_margin",
                w: int = 840, h: int = 210, pad: int = 30) -> str:

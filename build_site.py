@@ -234,8 +234,9 @@ h1{margin:0 0 4px;font-size:26px;letter-spacing:-.02em}
 .stat b{display:block;font-size:24px;font-variant-numeric:tabular-nums}
 .stat span{color:var(--faint);font-size:11px;text-transform:uppercase;
   letter-spacing:.07em}
-.tools{display:flex;flex-wrap:wrap;gap:10px;align-items:center;
-  padding:12px 14px;position:sticky;top:10px;z-index:5;margin-bottom:12px}
+.tools{display:flex;flex-wrap:wrap;gap:12px;align-items:center;
+  padding:18px 14px 12px;position:sticky;top:10px;z-index:5;
+  margin-bottom:12px;background:var(--bg)}
 input,select,button{font:inherit;color:inherit;background:var(--glass-2);
   border:1px solid var(--border);border-radius:10px;padding:7px 10px}
 input[type=search]{min-width:220px;flex:1 1 220px}
@@ -245,6 +246,16 @@ button:hover{border-color:var(--accent)}
 label.chk{display:flex;align-items:center;gap:6px;color:var(--muted);
   font-size:14px;cursor:pointer}
 .count{color:var(--muted);font-size:14px;margin-left:auto}
+/* A floating label per control, as the approved control bar draws them:
+   the bar had four unlabelled boxes and the reader had to open each one
+   to learn what it was. The label sits on the border, so it needs the
+   page ground behind it rather than a fill of its own. */
+.ctl{position:relative;display:inline-flex}
+.ctl>label{position:absolute;left:11px;top:-6px;font-size:9px;
+  letter-spacing:.07em;text-transform:uppercase;color:var(--faint);
+  background:var(--bg);padding:0 4px;pointer-events:none;line-height:1.3}
+.ctl.grow{flex:1 1 220px;min-width:0}
+.ctl.grow input{width:100%}
 footer p{margin:0}
 .fine{opacity:.75}
 /* --- company page ------------------------------------------------- */
@@ -374,20 +385,28 @@ __ATLASSTRIP__
 <div class="atlas-main">
 __ATLASSUM__
 <div class="tools">
-  <input type="search" id="q" placeholder="Ticker or company" aria-label="Search">
-  <select id="sector"><option value="">All sectors</option></select>
+  <!-- The ratio set comes first: it is not a filter — the same companies
+       come back either way — it chooses what the table is ABOUT. -->
+  <span class="ctl"><label for="rset">Ratio set</label>
+    <select id="rset"></select></span>
+  <span class="ctl grow"><label for="q">Search</label>
+    <input type="search" id="q" placeholder="Ticker or company"></span>
+  <span class="ctl"><label for="sector">Sector</label>
+    <select id="sector"><option value="">All sectors</option></select></span>
   <label class="chk"><input type="checkbox" id="passing"> Passing only</label>
+  <span class="ctl"><label for="minhealth">Health</label>
   <select id="minhealth">
     <option value="0">Any health</option>
     <option value="0.5">Health 50%+</option>
     <option value="0.75">Health 75%+</option>
     <option value="1">Health 100%</option>
-  </select>
+  </select></span>
   <button id="csv">Download CSV</button>
   <button id="theme" title="Toggle theme">◐</button>
   <span class="count" id="count"></span>
 </div>
 
+<div class="rs-note" id="rsnote" hidden></div>
 <div class="scroll"><table id="t">
   <thead><tr id="hrow"></tr></thead>
   <tbody id="rows"></tbody>
@@ -418,6 +437,32 @@ __RAIL__
 <script>
 const D = JSON.parse(document.getElementById('data').textContent);
 const COLS = D.columns, rowsEl = document.getElementById('rows');
+
+// Ratio sets. The membership and the `lower is better` flags come from
+// finmodel/web/ratio_sets.py, injected below, so this renderer and the
+// Streamlit one cannot end up offering different sets. Only the
+// formatters are restated, because a Python function cannot cross into a
+// script tag; each column ships the NAME of its format instead.
+const RSETS = __RSETS__;
+let rset = RSETS.default;
+const RSFMT = {
+  pct:  v => v == null ? '' : (v * 100).toFixed(1).replace('-', '\u2212') + '%',
+  x:    v => v == null ? '' : v.toFixed(2).replace('-', '\u2212') + '\u00d7',
+  n1:   v => v == null ? '' : v.toFixed(1).replace('-', '\u2212'),
+  p9:   v => v == null ? '' : Math.round(v) + ' / 9',
+  pctl: v => v == null ? '' : String(Math.round(100 * v))
+};
+// Columns for the current set. `overview` keeps the glyph columns the
+// page already draws — the sparklines and threshold marks are the reason
+// this is not a plain table — and every other set is the same three lead
+// columns plus its own readings.
+function curCols(){
+  const set = RSETS.sets[rset] || RSETS.sets[RSETS.default];
+  if (set.glyphs) return COLS;
+  return [['ticker','Ticker','text'], ['name','Company','text'],
+          ['health_score','Health','health']].concat(
+    set.cols.map(c => [c, RSETS.meta[c].l, 'rs:' + RSETS.meta[c].f]));
+}
 const H = cik => (D.history[String(cik)] || []);
 function _pts(vs, w, h){ const lo=Math.min(...vs), hi=Math.max(...vs),
   rng=(hi-lo)||1, st=w/(vs.length-1);
@@ -504,6 +549,13 @@ function monogram(t){
     + '</span>';
 }
 function cell(r, k, kind){
+  if (kind.indexOf('rs:') === 0){
+    // An absent reading is an EMPTY cell, never a dash standing in for a
+    // number in a column that is read down.
+    const v = r[k];
+    return (v == null || (typeof v === 'number' && !isFinite(v)))
+      ? '' : RSFMT[kind.slice(3)](v);
+  }
   switch (kind){
     case 'health':   return health(r);
     case 'sparkrev': return spark(r.cik,'revenue') +
@@ -546,7 +598,7 @@ function statCards() {
 }
 
 function header() {
-  document.getElementById('hrow').innerHTML = COLS.map(([k, label]) =>
+  document.getElementById('hrow').innerHTML = curCols().map(([k, label]) =>
     `<th data-k="${k}">${label}</th>`).join('');
   document.querySelectorAll('th').forEach(th => th.onclick = () => {
     const k = th.dataset.k;
@@ -575,7 +627,7 @@ function esc(t){ const d = document.createElement('div'); d.textContent = t;
   return d.innerHTML; }
 function sectorFilter(){ return document.getElementById('sector').value; }
 function rowHTML(r){
-  return '<tr data-cik="' + r.cik + '">' + COLS.map(([k, , kind]) => {
+  return '<tr data-cik="' + r.cik + '">' + curCols().map(([k, , kind]) => {
     const v = r[k];
     let cls = kind === 'text' && k === 'ticker' ? 'tick' : '';
     if (kind === 'pct' && typeof v === 'number') cls += v < 0 ? ' neg' : '';
@@ -631,7 +683,7 @@ function render() {
       const pass = rs.filter(r => r.passes_screen).length;
       const roics = rs.map(r => r.roic).filter(v => v != null).sort((a, b) => a - b);
       const med = roics.length ? fmt.pct(roics[Math.floor(roics.length / 2)]) : '\u00b7';
-      html += '<tr class="ghead"><td colspan="' + COLS.length + '"><div class="gh">'
+      html += '<tr class="ghead"><td colspan="' + curCols().length + '"><div class="gh">'
         + '<span class="gname">' + esc(sec) + '</span>'
         + '<span class="gmeta">' + rs.length + ' companies</span>'
         + '<span class="gbarwrap"><span class="gbar" style="width:'
@@ -909,7 +961,7 @@ document.addEventListener('click', ev => {
 });
 
 document.getElementById('csv').onclick = () => {
-  const keys = COLS.map(c => c[0]);
+  const keys = curCols().map(c => c[0]);
   const esc = v => v == null ? '' :
     /[",\\n]/.test(String(v)) ? '"' + String(v).replace(/"/g, '""') + '"' : v;
   const csv = [keys.join(',')].concat(
@@ -932,6 +984,34 @@ try {
   const saved = localStorage.getItem('theme');
   if (saved) document.documentElement.setAttribute('data-theme', saved);
 } catch (e) {}
+
+// The ratio-set control. Choosing a set swaps the columns AND the sort:
+// a leverage set sorts ascending because a smaller net debt is the better
+// reading. `lower` flips the sort and nothing else — colour on this page
+// marks direction, and overloading it with judgement is the thing
+// research.py refuses to do.
+const rsetEl = document.getElementById('rset');
+rsetEl.innerHTML = Object.entries(RSETS.sets)
+  .map(([k, v]) => `<option value="${k}">${v.l}</option>`).join('');
+function applyRset(){
+  const set = RSETS.sets[rset];
+  if (defaultSort || rsetAuto){
+    sortKey = set.sort;
+    sortAsc = !!(RSETS.meta[set.sort] && RSETS.meta[set.sort].lower);
+    defaultSort = true;
+  }
+  // Valuation needs market_data, which models every one of its columns
+  // and holds no rows. Say so, rather than let a wall of blanks read as
+  // "no company in the index has a P/E".
+  const note = document.getElementById('rsnote');
+  note.textContent = set.priced ? RSETS.note : '';
+  note.hidden = !set.priced;
+  header(); render();
+}
+let rsetAuto = true;
+rsetEl.addEventListener('change', () => {
+  rset = rsetEl.value; rsetAuto = true; applyRset(); rsetAuto = false;
+});
 
 const sectors = [...new Set(D.companies.map(r => r.sector).filter(Boolean))].sort();
 document.getElementById('sector').innerHTML +=
@@ -956,7 +1036,7 @@ document.getElementById('licence').textContent = D.serves_market_data
     'domain, vendor price data is not redistributable.';
 document.getElementById('disc').remove();
 
-statCards(); header(); render();
+statCards(); applyRset(); rsetAuto = false;
 
 // The right rail's browser store and renderer, from web/rail.py so the
 // panels, columns and empty states are defined once for both surfaces. It
@@ -1040,7 +1120,8 @@ def rail_section(db) -> str:
 
 def build(db, title: str) -> str:
     from finmodel.web import (atlas as _atlas, detail as _detail,
-                              rail as _rail, ratios as _ratios)
+                              rail as _rail, ratio_sets as _rsets,
+                              ratios as _ratios)
 
     data = collect(db)
     payload = json.dumps(data, separators=(",", ":"), allow_nan=False)
@@ -1052,12 +1133,14 @@ def build(db, title: str) -> str:
             .replace("__ATLASSTRIP__", _strip)
             .replace("__ATLASSUM__", _summary)
             .replace("__RAILJS__", _rail.rail_js())
+            .replace("__RSETS__", _rsets.spec_json())
             .replace("__RAIL__", rail_section(db))
             .replace("__DATA__", payload)
             .replace("__LIGHT__", _tok.css_vars_compat(False))
             .replace("__DARK__", _tok.css_vars_compat(True))
             .replace("__ATLASCSS__", _atlas.CSS + _ATLAS_PAGE_CSS
-                     + _rail.CSS + _ratios.CSS + _detail.CSS + _DETAIL_CSS)
+                     + _rail.CSS + _ratios.CSS + _rsets.CSS + _detail.CSS
+                     + _DETAIL_CSS)
             .replace("__GLYPHCSS__", _GLYPH_CSS))
 
 

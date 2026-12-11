@@ -593,10 +593,16 @@ class Database:
 
         col = sort_by if sort_by in SORTABLE else "sector_percentile"
         direction = "DESC" if desc else "ASC"
-        nulls = "NULLS LAST" if self.is_postgres else ""
+        # A missing reading sorts LAST, in both directions and on both
+        # backends. `NULLS LAST` is Postgres-only and SQLite puts NULL
+        # first on ASC, so every company with no interest coverage
+        # recorded led the table the moment a ratio set sorted ascending —
+        # which reads as "these are the most fragile names in the index".
+        # `(col IS NULL)` is false before true on both engines.
         cur.execute(
-            "SELECT * FROM companies%s ORDER BY %s %s %s, revenue DESC "
-            "LIMIT %s OFFSET %s" % (clause, col, direction, nulls, ph, ph),
+            "SELECT * FROM companies%s ORDER BY (%s IS NULL), %s %s, "
+            "revenue DESC LIMIT %s OFFSET %s"
+            % (clause, col, col, direction, ph, ph),
             params + [limit, offset])
         return {"rows": self._rows_to_dicts(cur), "total": total}
 

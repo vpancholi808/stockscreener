@@ -202,6 +202,38 @@ check("the strip never emits a NaN into the document",
       ">nan<" not in _whtml.lower() and ",nan" not in _whtml.lower())
 _wide.close()
 
+# --- the ratio sets -------------------------------------------------------
+# Defined once in web/ratio_sets.py and injected into the page's own
+# renderer, so the two surfaces cannot offer different sets. What has to
+# be in the document is the control, the spec and the note the valuation
+# set owes a reader.
+from finmodel.web import ratio_sets as _rs  # noqa: E402
+
+check("the control bar carries a ratio-set select", 'id="rset"' in _html)
+check("every set reaches the page",
+      all('"%s"' % k in _html for k in _rs.KEYS))
+check("the set membership is injected rather than restated",
+      '"cols":["debt_to_equity","net_debt_to_ebitda"' in _html)
+check("the lower-is-better flags travel with it",
+      '"net_debt_to_ebitda":{"l":"Net debt/EBITDA","f":"x","lower":true' in _html)
+check("the valuation set says what is missing",
+      "market_data models every column" in _html and "0 rows" in _html)
+check("the control bar labels its controls",
+      _html.count('class="ctl"') >= 3 and ">Ratio set<" in _html)
+# A missing reading sorts LAST in both directions. `NULLS LAST` is
+# Postgres-only and SQLite puts NULL first on ASC, so an ascending ratio
+# set led with every company that reports nothing at all.
+_asc = db.screen(sort_by="interest_coverage", desc=False, limit=500)["rows"]
+_seen_null = False
+_out_of_order = False
+for _r in _asc:
+    _v = _r.get("interest_coverage")
+    if _v is None or _v != _v:
+        _seen_null = True
+    elif _seen_null:
+        _out_of_order = True
+check("a missing reading sorts last, ascending too", not _out_of_order)
+
 # --- the right rail -------------------------------------------------------
 # Three panels, on this surface as well as in Streamlit. The tickers live
 # in localStorage, so the two list panels ship with an empty table and a

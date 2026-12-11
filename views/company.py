@@ -70,20 +70,6 @@ _PAGE_CSS = """
 .st-key-co_frame [role="radio"][aria-checked="true"]{
   background:var(--hover)!important;color:var(--ink)!important}
 .st-key-co_frame [role="radio"] p{font-size:12.5px!important;margin:0}
-/* The tab bar: 26px apart, 13.5px, a 2px accent rule under the selected
-   one and a single hairline under the row. */
-[data-testid="stTabs"] [role="tablist"]{gap:26px;background:none;
-  border-bottom:1px solid var(--line);margin-bottom:0}
-[data-testid="stTabs"] [data-testid="stTab"]{height:auto;padding:12px 1px;
-  background:none;color:var(--mute)}
-[data-testid="stTabs"] [data-testid="stTab"] p{font-size:13.5px!important;
-  margin:0;line-height:1.4}
-[data-testid="stTabs"] [data-testid="stTab"]:hover{color:var(--ink)}
-[data-testid="stTabs"] [data-testid="stTab"][aria-selected="true"]{
-  color:var(--ink)}
-[data-testid="stTabs"] .react-aria-SelectionIndicator{
-  background:var(--accent)!important;height:2px}
-[data-testid="stTabs"] [role="tabpanel"]{padding-top:22px}
 .co-sum{display:flex;gap:11px;align-items:flex-start;padding:0 0 18px;
   border-bottom:1px solid var(--line);margin:0 0 20px}
 .co-sum p{margin:0;color:var(--mute);font-size:13.5px;line-height:1.6}
@@ -146,7 +132,7 @@ sector = company.get("sector") or "Unknown"
 fy = company.get("fiscal_year")
 history = company.get("history") or []
 
-md(f"<style>{G.CSS}{D.CSS}{RT.CSS}{_PAGE_CSS}</style>")
+md(f"<style>{G.CSS}{D.CSS}{D.TABS_CSS}{RT.CSS}{_PAGE_CSS}</style>")
 
 
 def v(key):

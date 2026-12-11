@@ -1,8 +1,23 @@
 """Portfolio construction and assessment.
 
-Risk is enforced as *constraints*, not as a score: position caps, sector caps,
-solvency floors and a minimum number of holdings. Where two caps conflict the
-position cap wins and the result says so.
+Risk is enforced as *constraints*, not as a score: position caps, sector
+caps, solvency floors and a minimum number of holdings. Where two caps
+conflict the position cap wins and the result says so.
+
+The layout is the approved one: a control bar, the strategy's own
+description, a five-tile KPI row, then two columns — the funnel and the
+holdings table on the left, sector exposure and weighted characteristics
+on the right. The markup comes from `finmodel.web.book` so a second
+surface cannot draw a different page, and it renders through
+st.markdown(unsafe_allow_html=True) — never st.html, which strips <svg>
+and would take the health marks with it.
+
+HOW THE UNIVERSE NARROWED
+-------------------------
+`build_portfolio` has always returned `universe_size`, `rejected` and
+`eligible_size`; nothing showed them together. Eighteen names mean one
+thing out of a universe of twenty and another out of five hundred, and
+which filter did the cutting is the part a reader can act on.
 """
 from __future__ import annotations
 
@@ -15,7 +30,7 @@ import pandas as pd
 import streamlit as st
 
 from finmodel.portfolio_builder import RISK_PROFILES, STRATEGIES
-from finmodel.web import ui
+from finmodel.web import book as B, detail as D, glyphs as G, ui
 
 ALLOCATIONS = {
     "score": ("Strategy-weighted",
@@ -27,6 +42,60 @@ ALLOCATIONS = {
                     "Smaller weights to more volatile names. Needs price "
                     "history, so it falls back to equal weight without it."),
 }
+
+DEFAULT_CAPITAL = 10_000
+
+# Streamlit's own chrome, pulled back to the approved control bar. Anchored
+# on `st-key-*`, which Streamlit emits from the widget key and which
+# therefore survives an emotion-hash change between releases.
+_PAGE_CSS = """
+.block-container{padding-top:2.2rem}
+h1.bk-h1{font-size:21px;font-weight:550;letter-spacing:-.02em;margin:0 0 3px;
+  padding:0;color:var(--ink);line-height:1.3;font-family:inherit}
+.bk-lede{color:var(--faint);font-size:12.5px;margin:0 0 18px}
+.bk-desc{color:var(--faint);font-size:12px;margin:0 0 18px;line-height:1.6;
+  max-width:760px}
+.st-key-bk_bar{gap:.6rem;align-items:flex-end;margin-bottom:4px;
+  flex-wrap:wrap}
+.st-key-bk_bar [data-testid="stElementContainer"]{margin:0}
+.st-key-bk_bar [data-testid="stWidgetLabel"] p{font-size:9px!important;
+  letter-spacing:.07em;text-transform:uppercase;color:var(--faint);
+  margin:0 0 3px}
+.st-key-bk_bar [role="group"]{min-height:34px!important;
+  border-radius:8px!important}
+.st-key-bk_bar [data-testid="stSlider"]{padding:0 4px}
+.st-key-bk_strategy,.st-key-bk_risk,.st-key-bk_alloc{
+  flex:0 0 auto!important;width:auto!important;min-width:150px}
+.st-key-bk_capital{flex:0 0 auto!important;width:auto!important;
+  min-width:140px}
+.st-key-bk_n,.st-key-bk_sector{flex:0 0 auto!important;width:200px!important}
+.st-key-bk_build{flex:0 0 auto!important;width:auto!important}
+.st-key-bk_build button{min-height:34px!important;border-radius:8px!important}
+[data-testid="stColumn"]:has(.bk-side){flex:0 0 360px!important;
+  width:360px!important;min-width:360px!important;max-width:360px!important}
+[data-testid="stHorizontalBlock"]:has(> [data-testid="stColumn"] .bk-side)
+  > [data-testid="stColumn"]:not(:has(.bk-side)){flex:1 1 0!important;
+  min-width:0!important;max-width:none!important}
+@media (max-width:1000px){
+  [data-testid="stColumn"]:has(.bk-side){flex:1 1 100%!important;
+    width:100%!important;min-width:0!important;max-width:none!important}
+}
+.bk-side{display:block;height:0;overflow:hidden}
+"""
+
+
+def _unpriced(metrics: dict) -> dict:
+    """Drop the price-derived weighted metrics, by NAME not by substring.
+
+    This filter used to ask `any(p in k for p in PRICE_DERIVED_METRICS)`,
+    and "pe" is a substring of "weighted_oPErating_margin". So the
+    operating margin — a filed figure, public domain, nothing to do with a
+    price — was being withheld on every deployment, and the page simply
+    showed a blank cell with no reason given. The keys are
+    `weighted_<metric>`, so the metric name is compared whole.
+    """
+    return {k: v for k, v in (metrics or {}).items()
+            if k.replace("weighted_", "", 1) not in ui.PRICE_DERIVED_METRICS}
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -49,9 +118,7 @@ def build(strategy: str, risk_profile: str, allocation: str,
     if not ui.SERVE_MARKET_DATA:
         for h in out["holdings"]:
             h.pop("pe", None)
-        out["metrics"] = {
-            k: v for k, v in out["metrics"].items()
-            if not any(p in k for p in ui.PRICE_DERIVED_METRICS)}
+        out["metrics"] = _unpriced(out["metrics"])
     return out
 
 
@@ -67,32 +134,23 @@ def assess(holdings: tuple[tuple[str, float], ...]) -> dict:
     if not ui.SERVE_MARKET_DATA and "holdings" in result:
         for h in result["holdings"]:
             h.pop("pe", None)
-        result["metrics"] = {
-            k: v for k, v in result["metrics"].items()
-            if not any(p in k for p in ui.PRICE_DERIVED_METRICS)}
+        result["metrics"] = _unpriced(result["metrics"])
     return result
 
 
-PCT_METRICS = ("margin", "roe", "roic", "growth", "yield", "weight")
+def md(body: str) -> None:
+    st.markdown(body, unsafe_allow_html=True)
 
 
-def metric_rows(metrics: dict) -> pd.DataFrame:
-    out = []
-    for key, val in metrics.items():
-        if isinstance(val, dict) or val is None:
-            continue
-        label = key.replace("_", " ").replace("weighted ", "").strip().capitalize()
-        if any(p in key for p in PCT_METRICS):
-            shown = ui.fmt_pct(val)
-        elif isinstance(val, (int, float)):
-            shown = ui.fmt_num(val)
-        else:
-            shown = str(val)
-        out.append({"Measure": label, "Value": shown})
-    return pd.DataFrame(out)
+def show_result(out: dict, max_position=None, max_sector=None,
+                capital: float = 0.0, slot: str = "build") -> None:
+    """The KPI row, the funnel and the two columns, as drawn.
 
-
-def show_result(out: dict) -> None:
+    `max_position` and `max_sector` come from the risk profile and are what
+    makes a bar amber: a weight sitting exactly on its cap is there because
+    the constraint put it there, which is a different fact from being the
+    largest holding.
+    """
     holdings = out.get("holdings") or []
     if not holdings:
         st.warning("No holdings survived the constraints. Loosen the risk "
@@ -100,63 +158,57 @@ def show_result(out: dict) -> None:
         return
 
     metrics = out.get("metrics") or {}
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Holdings", len(holdings))
-    eff = metrics.get("effective_holdings") or metrics.get("effective_n")
-    c2.metric("Effective holdings",
-              ui.fmt_num(eff, 1) if eff is not None else "—",
-              help="1/HHI. A more honest read of diversification than a raw "
-                   "count: ten positions where one is 60% behaves like three.")
-    hhi = metrics.get("herfindahl") or metrics.get("hhi")
-    c3.metric("Concentration (HHI)",
-              ui.fmt_num(hhi, 3) if hhi is not None else "—")
-    c4.metric("Universe screened",
-              f"{out.get('eligible_size', 0):,} of {out.get('universe_size', 0):,}")
+    largest = D._num(metrics.get("largest_position"))
+    cap = D._num(max_position)
+    at_cap = largest is not None and cap is not None and abs(largest - cap) < B.CAP_EPS
+    md(B.kpi_html([
+        ("Holdings", str(metrics.get("holdings") or len(holdings)),
+         "%s sectors" % metrics.get("sectors", ""), False),
+        ("Largest position", D._pct(largest),
+         "at the cap" if at_cap else ("below the cap" if cap else ""), at_cap),
+        ("Top 5", D._pct(metrics.get("top5_concentration")), "of the book",
+         False),
+        ("Effective holdings",
+         ("" if D._num(metrics.get("effective_holdings")) is None
+          else "%.1f" % D._num(metrics.get("effective_holdings"))),
+         "1 / Herfindahl", False),
+        ("Weighted health", D._pct(metrics.get("weighted_health_score")),
+         "of applicable checks", False),
+    ]))
 
     for w in out.get("warnings") or []:
         st.warning(w, icon="⚠️")
+    for f in out.get("flags") or []:
+        st.warning(f, icon="⚠️")
 
-    hdf = pd.DataFrame(holdings)
-    order = [c for c in ("ticker", "name", "sector", "weight",
-                         "strategy_score", "health_passed", "health_total",
-                         "roic", "fcf_margin", "revenue_growth",
-                         "net_debt_to_ebitda", "pe") if c in hdf.columns]
-
-    st.subheader("Holdings")
-    st.dataframe(
-        hdf[order], hide_index=True, width="stretch",
-        column_config={
-            "ticker": st.column_config.TextColumn("Ticker"),
-            "name": st.column_config.TextColumn("Company"),
-            "sector": st.column_config.TextColumn("Sector"),
-            "weight": st.column_config.ProgressColumn(
-                "Weight", min_value=0.0,
-                max_value=float(hdf["weight"].max()), format="percent"),
-            "strategy_score": st.column_config.NumberColumn(
-                "Score", format="%.2f"),
-            "health_passed": st.column_config.NumberColumn("Passed", format="%d"),
-            "health_total": st.column_config.NumberColumn("of", format="%d"),
-            "roic": st.column_config.NumberColumn("ROIC", format="percent"),
-            "fcf_margin": st.column_config.NumberColumn("FCF margin", format="percent"),
-            "revenue_growth": st.column_config.NumberColumn("Growth", format="percent"),
-            "net_debt_to_ebitda": st.column_config.NumberColumn("ND/EBITDA", format="%.1f×"),
-            "pe": st.column_config.NumberColumn("P/E", format="%.1f"),
-        },
-        height=min(600, 38 * len(hdf) + 40),
-    )
-
-    left, right = st.columns([1, 1])
+    # The approved split is `1fr 360px`. Streamlit sizes by ratio, which
+    # grows the right column with the window, so it is pinned in CSS off
+    # the marker below — the same anchor the screener's rail uses.
+    left, right = st.columns([1, 0.42], gap="medium")
     with left:
-        st.subheader("Sector exposure")
-        sw = out.get("sector_weights") or {}
-        if sw:
-            s = pd.Series(sw, name="weight").sort_values(ascending=False)
-            st.bar_chart(s, height=max(220, 26 * len(s)), horizontal=True)
+        funnel = B.funnel_html(out.get("universe_size") or 0,
+                               out.get("rejected") or {},
+                               out.get("eligible_size") or 0, len(holdings))
+        if funnel:
+            md(D.card_html("How the universe narrowed",
+                           "every company the strategy removed, and why",
+                           funnel))
+        md(D.card_html(
+            "Holdings",
+            "%d positions · allocation by %s"
+            % (len(holdings), out.get("allocation_method") or "score"),
+            B.holdings_html(holdings, max_position, capital)))
     with right:
-        st.subheader("Weighted characteristics")
-        mdf = metric_rows(metrics)
-        if not mdf.empty:
-            st.dataframe(mdf, hide_index=True, width="stretch")
+        md('<span class="bk-side"></span>')
+        sect = B.sector_html(out.get("sector_weights") or {}, max_sector)
+        if sect:
+            md(D.card_html(
+                "Sector exposure",
+                "cap %s" % D._pct(max_sector, 0) if max_sector else "",
+                sect))
+        banner, grid = B.weighted_html(metrics)
+        md(D.card_html("Weighted characteristics",
+                       "out-of-bounds readings excluded", banner + grid))
         dropped = metrics.get("excluded_outliers")
         if dropped:
             st.caption(
@@ -166,109 +218,113 @@ def show_result(out: dict) -> None:
                 "not its profitability — and would destroy the average."
             )
 
-    rejected = out.get("rejected") or {}
-    if rejected:
-        with st.expander("Why companies were excluded"):
-            st.dataframe(
-                pd.DataFrame(
-                    [{"Reason": k.replace("_", " ").capitalize(), "Companies": v}
-                     for k, v in sorted(rejected.items(), key=lambda x: -x[1])]),
-                hide_index=True, width="stretch")
+    md('<p class="bk-note">Weights are the strategy score normalised, then '
+       'clipped so no position exceeds the profile’s cap and no sector '
+       'exceeds its limit. The two caps are satisfied jointly by alternating '
+       'until both hold — applying them in sequence lets sector '
+       'redistribution push a position back over its own cap. A bar shown in '
+       'amber is sitting exactly on its constraint.<br>Screening output, not '
+       'advice. Figures come from SEC filings and may be up to twelve months '
+       'old.</p>')
 
+    hdf = pd.DataFrame(holdings)
+    order = [c for c in ("ticker", "name", "sector", "weight",
+                         "strategy_score", "health_passed", "health_total",
+                         "roic", "fcf_margin", "revenue_growth",
+                         "net_debt_to_ebitda", "pe") if c in hdf.columns]
+    # Both tabs render on every run, so the two download buttons need
+    # distinct keys; Streamlit derives an id from the parameters otherwise
+    # and refuses the second one.
     st.download_button(
         "Download holdings CSV",
         hdf[order].to_csv(index=False).encode(),
-        file_name="portfolio.csv", mime="text/csv")
+        file_name="portfolio.csv", mime="text/csv",
+        key="bk_csv_%s" % slot)
 
 
 # --------------------------------------------------------------------------
-st.title("Portfolio")
-
 if not ui.require_data():
     st.stop()
+
+md(f"<style>{G.CSS}{D.CSS}{D.TABS_CSS}{B.CSS}{_PAGE_CSS}</style>"
+   '<h1 class="bk-h1">Portfolio</h1>'
+   '<p class="bk-lede">Screen the index by strategy, then allocate under '
+   'risk constraints — or assess a book you already hold.</p>')
+
+# The sector restriction is a power tool, not part of the approved control
+# bar, so it sits in the sidebar with the rest of the filtering.
+with st.sidebar:
+    st.header("Universe")
+    chosen = st.multiselect(
+        "Restrict to sectors", ui.sector_names(),
+        help="Leave empty to screen every sector.")
 
 build_tab, assess_tab = st.tabs(["Build", "Assess what you hold"])
 
 with build_tab:
-    st.caption(
-        "Screens the universe by strategy, then allocates under the risk "
-        "profile's hard constraints."
-    )
-    c1, c2, c3 = st.columns(3)
-    with c1:
+    with st.container(key="bk_bar", horizontal=True,
+                      vertical_alignment="bottom"):
         strategy = st.selectbox(
-            "Strategy", list(STRATEGIES),
+            "Strategy", list(STRATEGIES), key="bk_strategy",
             format_func=lambda k: STRATEGIES[k].name)
-        st.caption(STRATEGIES[strategy].description)
-    with c2:
         profile = st.selectbox(
-            "Risk profile", list(RISK_PROFILES), index=1,
+            "Risk profile", list(RISK_PROFILES), index=1, key="bk_risk",
             format_func=lambda k: RISK_PROFILES[k].name)
-        st.caption(RISK_PROFILES[profile].description)
-    with c3:
         allocation = st.selectbox(
-            "Allocation", list(ALLOCATIONS),
+            "Allocation", list(ALLOCATIONS), key="bk_alloc",
             format_func=lambda k: ALLOCATIONS[k][0])
-        st.caption(ALLOCATIONS[allocation][1])
-
-    risk = RISK_PROFILES[profile]
-    c4, c5 = st.columns(2)
-    with c4:
+        risk = RISK_PROFILES[profile]
         max_holdings = st.slider(
-            "Target holdings", risk.min_holdings, 60,
-            min(risk.target_holdings, 60))
-    with c5:
-        # Integer percent, not a 0-1 fraction: a "%.0f%%" format applied to
-        # 0.35 renders as "0%", which is what it used to show.
+            "Max holdings", risk.min_holdings, 60,
+            min(risk.target_holdings, 60), key="bk_n")
+        # Integer percent, not a 0-1 fraction: a "%d%%" format applied to
+        # 0.35 renders as "0%", which is what this used to show.
         sector_pct = st.slider(
             "Max weight in any one sector", 10, 100,
-            int(round(risk.max_sector * 100)), 5, format="%d%%")
-        sector_limit = sector_pct / 100
+            int(round(risk.max_sector * 100)), 5, format="%d%%",
+            key="bk_sector")
+        # Weight times capital is the question every weight column raises,
+        # and it needs no data this page does not already have.
+        capital = st.number_input(
+            "Capital", min_value=0, max_value=1_000_000_000,
+            value=DEFAULT_CAPITAL, step=1_000, key="bk_capital",
+            help="Used only to turn each weight into an amount. Nothing is "
+                 "stored and nothing is sent anywhere.")
+        rebuild = st.button("Build portfolio", key="bk_build")
 
-    all_sectors = ui.sector_names()
-    chosen = st.multiselect(
-        "Restrict to sectors (optional)", all_sectors,
-        help="Leave empty to screen every sector.")
+    sector_limit = sector_pct / 100
+    md('<p class="bk-desc">%s Held under the %s profile: at most %s in one '
+       'position, %s in one sector, around %d holdings, health at or above '
+       '%s.</p>'
+       % (STRATEGIES[strategy].description, risk.name.lower(),
+          D._pct(risk.max_position, 0), D._pct(risk.max_sector, 0),
+          risk.target_holdings, D._pct(risk.min_health_score, 0)))
 
-    with st.expander("Constraints this profile enforces"):
-        st.markdown(
-            f"- Max single position: **{risk.max_position:.0%}**\n"
-            f"- Max single sector: **{risk.max_sector:.0%}**\n"
-            f"- Minimum holdings: **{risk.min_holdings}**\n"
-            f"- Minimum health score: **{risk.min_health_score:.0%}**\n"
-            + (f"- Max net debt / EBITDA: **{risk.max_net_debt_to_ebitda:.1f}×**\n"
-               if risk.max_net_debt_to_ebitda is not None else "")
-            + (f"- Positive free cash flow required\n"
-               if risk.require_positive_fcf else "")
-        )
-        st.caption(
-            "The position and sector caps are satisfied jointly, by "
-            "alternating until both hold. Applying them in sequence lets "
-            "sector redistribution push a position back over its limit."
-        )
+    if rebuild:
+        # An explicit rebuild clears the memo so a worker run that landed
+        # since the last look is picked up; the page otherwise renders from
+        # the cache on every rerun, which is what makes it respond to a
+        # slider without a round trip to the database.
+        build.clear()
 
-    if st.button("Build portfolio", type="primary"):
-        with st.spinner("Screening and allocating…"):
-            out = build(strategy, profile, allocation, int(max_holdings),
-                        float(sector_limit), tuple(chosen))
-        if out.get("error"):
-            st.error(out["error"])
-        else:
-            st.session_state["portfolio"] = out
-
-    if st.session_state.get("portfolio"):
-        st.divider()
-        show_result(st.session_state["portfolio"])
+    with st.spinner("Screening and allocating…"):
+        out = build(strategy, profile, allocation, int(max_holdings),
+                    float(sector_limit), tuple(chosen))
+    if out.get("error"):
+        st.error(out["error"])
+    else:
+        show_result(out, max_position=risk.max_position,
+                    max_sector=sector_limit, capital=float(capital))
         st.warning(
             "A screening result, not a recommendation. The allocation above "
             "reflects the criteria you selected, not advice about what you "
             "should own.", icon="⚖️")
 
 with assess_tab:
-    st.caption(
-        "Paste what you hold and get concentration, sector dominance and "
-        "balance-sheet exposure measured against the same database."
-    )
+    md('<p class="bk-desc">One ticker and weight per line, e.g. '
+       '<code>AAPL 0.25</code>. Weights are normalised if they do not sum to '
+       '1. This runs the same constraint and weighted-metric machinery '
+       'against your weights instead of generated ones.</p>')
     # Default to tickers that are actually loaded, so the example works on a
     # demo deployment instead of reporting four unmatched symbols.
     sample = ui.load_tickers()[:4] or ["AAPL", "MSFT", "NVDA", "MU"]
@@ -276,6 +332,7 @@ with assess_tab:
                         zip(sample, (0.30, 0.25, 0.25, 0.20)))
     raw = st.text_area(
         "Holdings — one per line, `TICKER, weight`", value=default, height=180,
+        label_visibility="collapsed",
         help="Weights can be fractions or percentages; they are normalised. "
              "A repeated ticker has its weights added together.")
 
@@ -302,19 +359,20 @@ with assess_tab:
             st.error("No readable holdings.")
         else:
             with st.spinner("Assessing…"):
-                out = assess(tuple(parsed))
-            if out.get("error"):
-                st.error(out["error"])
-                if out.get("unmatched"):
+                assessed = assess(tuple(parsed))
+            if assessed.get("error"):
+                st.error(assessed["error"])
+                if assessed.get("unmatched"):
                     st.caption("Not in the database: "
-                               + ", ".join(out["unmatched"]))
+                               + ", ".join(assessed["unmatched"]))
             else:
-                if out.get("unmatched"):
+                if assessed.get("unmatched"):
                     st.warning(
                         "Not in the database, so excluded from every figure "
-                        "below: " + ", ".join(out["unmatched"]))
-                for f in out.get("flags") or []:
-                    st.warning(f, icon="⚠️")
-                show_result(out)
+                        "below: " + ", ".join(assessed["unmatched"]))
+                show_result(assessed,
+                            max_position=RISK_PROFILES[profile].max_position,
+                            max_sector=RISK_PROFILES[profile].max_sector,
+                            capital=float(capital), slot="assess")
 
 ui.footer()
