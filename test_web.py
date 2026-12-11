@@ -316,6 +316,15 @@ db.upsert_market([{"cik": r["cik"], "price": 100.0, "market_cap": 1e9,
                    "pe": 20.0, "source": "test"}
                   for r in db.screen(limit=500)["rows"]])
 _cb(db, verbose=False)
+# And a price series, which is the larger thing that must never be
+# committed: at weekly bars over the index it is megabytes of scraped
+# vendor data, and git keeps every version.
+db.upsert_prices([{"cik": r["cik"], "date": "2026-01-%02d" % (d + 1),
+                   "close": 100.0 + d, "adj_close": 100.0 + d}
+                  for r in db.screen(limit=500)["rows"] for d in range(3)])
+db.upsert_benchmark_prices([{"symbol": "SPY", "date": "2026-01-%02d" % (d + 1),
+                             "close": 400.0 + d, "adj_close": 400.0 + d}
+                            for d in range(3)])
 
 _t2 = _P(tempfile.mkdtemp(prefix="finmodel_export_"))
 _src = _t2 / "src.db"
@@ -332,6 +341,16 @@ check("filed history survives", _res["after"]["financial_history"] > 0,
 # and scraped price data is not ours to redistribute.
 check("market_data is emptied", _res["after"]["market_data"] == 0,
       "was %d" % _res["before"]["market_data"])
+check("the stored price series had rows to remove",
+      _res["before"]["price_history"] > 0
+      and _res["before"]["benchmark_history"] > 0,
+      "%d / %d" % (_res["before"]["price_history"],
+                   _res["before"]["benchmark_history"]))
+check("price_history is emptied", _res["after"]["price_history"] == 0,
+      "was %d" % _res["before"]["price_history"])
+check("benchmark_history is emptied",
+      _res["after"]["benchmark_history"] == 0,
+      "was %d" % _res["before"]["benchmark_history"])
 check("price-derived benchmarks are removed",
       _c.execute("SELECT COUNT(*) FROM sector_benchmarks "
                  "WHERE price_derived = 1").fetchone()[0] == 0)
@@ -345,6 +364,9 @@ _pub = Database("sqlite:///%s" % (_t2 / "pub.db"))
 _s = _pub.stats()
 check("the exported copy still answers stats", _s["companies"] > 0)
 check("it reports nothing priced", (_s["priced"] or 0) == 0)
+check("and reads no price series at all",
+      _pub.price_rows() == [] and _pub.benchmark_rows() == []
+      and _pub.price_coverage()["observations"] == 0)
 check("the screener still works on it", _pub.screen(limit=5)["total"] > 0)
 _tk = _pub.screen(limit=1)["rows"][0]["ticker"]
 check("a company page still resolves",

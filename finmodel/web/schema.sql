@@ -169,3 +169,46 @@ CREATE TABLE IF NOT EXISTS runs (
     source              TEXT,
     notes               TEXT
 );
+
+
+-- >>> WRITE PATH ONLY — everything below this marker is created by
+-- Database.ensure_price_tables(), never by init_schema().
+--
+-- store.py splits this file on the marker above and init_schema() runs only
+-- the part before it. The reason is the one the period_end migration gives:
+-- the app opens the committed data/sp500.db on every start, and
+-- `CREATE TABLE IF NOT EXISTS` on a table that does not exist yet is a WRITE
+-- — so merely viewing a page would rewrite a file in the repository. The
+-- worker calls ensure_price_tables() before its first insert; until it does,
+-- the tables are absent, every accessor returns [] and the page says what it
+-- is waiting on.
+--
+-- These two tables are the price layer, in the same licensing position as
+-- market_data: SEC filings are US government work and public domain, a
+-- scraped price series generally is not redistributable. export_dataset.py
+-- empties both, so the committed copy never carries them.
+
+CREATE TABLE IF NOT EXISTS price_history (
+    cik                 INTEGER NOT NULL REFERENCES companies(cik) ON DELETE CASCADE,
+    date                TEXT    NOT NULL,          -- ISO yyyy-mm-dd
+    close               DOUBLE PRECISION,
+    adj_close           DOUBLE PRECISION,
+    volume              DOUBLE PRECISION,
+    PRIMARY KEY (cik, date)
+);
+
+CREATE INDEX IF NOT EXISTS price_history_date_idx ON price_history (date);
+
+-- The benchmark is an index, not a filer: it has no CIK and no row in
+-- `companies`, so it cannot live in price_history without either breaking
+-- the foreign key above or inventing a sentinel CIK that every join would
+-- then have to know to exclude. It gets its own table, keyed on the symbol.
+CREATE TABLE IF NOT EXISTS benchmark_history (
+    symbol              TEXT    NOT NULL,
+    date                TEXT    NOT NULL,
+    close               DOUBLE PRECISION,
+    adj_close           DOUBLE PRECISION,
+    PRIMARY KEY (symbol, date)
+);
+
+CREATE INDEX IF NOT EXISTS benchmark_history_date_idx ON benchmark_history (date);

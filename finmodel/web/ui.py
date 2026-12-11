@@ -256,6 +256,40 @@ def strip_market_events(evs: list) -> list:
 
 
 @st.cache_data(ttl=CACHE_TTL, show_spinner=False)
+def load_price_coverage() -> dict:
+    """What the price layer holds, for the empty states. [] / zeroes if absent.
+
+    Not behind the licence gate: this is a count of rows, not a price, and
+    the panels need it to tell "the gate is closed" apart from "the worker
+    has not run" — two different facts that look identical as a blank chart.
+    """
+    try:
+        return get_db().price_coverage()
+    except Exception:
+        return {"tickers": 0, "observations": 0, "first": None, "last": None,
+                "benchmarks": []}
+
+
+def load_price_data(tickers: tuple[str, ...] = ()):
+    """The stored price panel and benchmark for a set of holdings.
+
+    NOT cached as data: the result carries a DataFrame and a Series, and
+    `st.cache_data` pickles its return value — which works, but copies the
+    whole panel on every rerun for no gain over the query it replaces. The
+    rows underneath come from `Database.price_rows`, which is one indexed
+    scan, and the figures computed from them are cached by the view.
+
+    `SERVE_MARKET_DATA` is checked inside `series.from_database`, which
+    reads nothing at all with the gate closed and returns the reason. The
+    same module-level flag as `strip_market` and `strip_market_events` —
+    there is no second switch.
+    """
+    from . import series
+    return series.from_database(get_db(), tickers or None,
+                                serve_market_data=SERVE_MARKET_DATA)
+
+
+@st.cache_data(ttl=CACHE_TTL, show_spinner=False)
 def load_benchmarks(sector: str) -> list[dict]:
     rows = get_db().benchmarks(sector)
     if SERVE_MARKET_DATA:
@@ -324,6 +358,7 @@ def clear_caches() -> None:
     load_coverage.clear()
     load_company_index.clear()
     load_upcoming_html.clear()
+    load_price_coverage.clear()
     load_benchmarks.clear()
     load_research.clear()
 

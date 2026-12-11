@@ -325,10 +325,16 @@ check("a NaN reading leaves the cell empty, not 'nan'",
       "nan" not in nan_panel.lower(), nan_panel[nan_panel.find("rtk"):][:160])
 check("and not a zero", ">0.0%<" not in nan_panel)
 check("and not a dash", "—" not in nan_panel and "&ndash;" not in nan_panel)
-check("the row itself survives intact — ticker, health, two cells, remove",
+# ticker + health + one cell per reading column + remove. The Portfolio
+# panel gained a Weight column when the store learned to carry weights, so
+# the count comes from COLUMNS rather than being written down — the point of
+# the assertion is that the ROW stays rectangular when a reading is absent,
+# not how many columns there happen to be.
+_expect_td = 3 + len(R.COLUMNS[R.PORTFOLIO])
+check("the row itself survives intact — ticker, health, every reading, remove",
       nan_panel.count('class="rtk"') == 1
-      and nan_panel.count("<td") == 5,
-      "%d cells" % nan_panel.count("<td"))
+      and nan_panel.count("<td") == _expect_td,
+      "%d cells, expected %d" % (nan_panel.count("<td"), _expect_td))
 check("an absent health score still draws a glyph band",
       "gl-health" in R.list_panel(R.PORTFOLIO,
                                   [dict(COMPANY, health_score=None)]))

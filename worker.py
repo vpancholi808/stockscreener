@@ -5,6 +5,7 @@ Data worker — the only thing that talks to SEC. Run it on a schedule.
     python worker.py --universe              whole market via SEC bulk data
     python worker.py AAPL MSFT NVDA MU       specific tickers via the EDGAR API
     python worker.py --seed                  demo data, no network needed
+    python worker.py --price-history         fill the price series (Yahoo)
 
 Never call this from a web request. SEC rate-limits to roughly 10 requests per
 second and the bulk file is ~1.5 GB; the site reads only from the database.
@@ -65,6 +66,21 @@ def main():
     ap.add_argument("--no-profiles", action="store_true",
                     help="skip the Yahoo profile pass (forward P/E, analyst "
                          "targets, 52-week range)")
+    ap.add_argument("--price-history", action="store_true",
+                    help="fill price_history and benchmark_history for the "
+                         "companies already loaded, and do nothing else")
+    ap.add_argument("--price-interval", default="1wk",
+                    help="bar size for --price-history: 1wk (default) or 1d. "
+                         "Weekly on purpose: the index at five years of "
+                         "DAILY bars is ~634k rows and ~31MB against a "
+                         "committed dataset of half a megabyte, and git "
+                         "keeps every version")
+    ap.add_argument("--price-years", type=int, default=5,
+                    help="years of price history to fetch (default 5)")
+    ap.add_argument("--benchmark", default="SPY",
+                    help="benchmark symbol for the growth chart (default "
+                         "SPY: it trades, so its adjusted series is a total "
+                         "return, which is what the holdings are measured on)")
     args = ap.parse_args()
 
     import warnings
@@ -76,10 +92,35 @@ def main():
     db.init_schema()
     print("  database: %s" % ("postgres" if db.is_postgres else "sqlite"))
 
+    if args.price_history:
+        # A pass of its own, over the companies already loaded. It touches
+        # no filing, recomputes no benchmark and rewrites no company row:
+        # a price refresh should not be able to change a fundamental.
+        from finmodel.web.prices import attach_price_history
+        report = attach_price_history(
+            db, benchmark=args.benchmark, interval=args.price_interval,
+            years=args.price_years,
+            tickers=[t.upper() for t in args.tickers] or None)
+        print("\n  price history: %d rows for %d of %d tickers (%s)"
+              % (report["rows"], report["resolved"], report["requested"],
+                 report["interval"]))
+        print("  benchmark %s: %d rows"
+              % (report["benchmark"] or "none", report["benchmark_rows"]))
+        if report["missing"]:
+            print("  no data for: %s" % ", ".join(report["missing"][:20]))
+        for note in report["notes"]:
+            print("  note: %s" % note)
+        return
+
     if args.seed:
-        from finmodel.web.seed import seed, seed_prices
+        from finmodel.web.seed import seed, seed_prices, seed_price_history
         result = seed(db)
         seed_prices(db)
+        # Generated, like every other number the seed produces, and flagged
+        # as such wherever it surfaces. It exists so the price pipeline can
+        # be developed in a sandbox that reaches no feed; export_dataset.py
+        # empties the tables so it can never reach the committed dataset.
+        seed_price_history(db)
     elif args.universe:
         from finmodel.web.loader import load_universe
         result = load_universe(get_user_agent(), db=db, limit=args.limit,

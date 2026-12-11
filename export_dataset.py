@@ -49,19 +49,30 @@ def export(src: Path, out: Path) -> dict:
 
     before = {t: count(t) for t in
               ("companies", "financial_history", "market_data",
-               "sector_benchmarks")}
+               "sector_benchmarks", "price_history", "benchmark_history")}
 
-    # Everything sourced from the price feed goes.
-    cur.execute("DELETE FROM market_data")
+    # Everything sourced from the price feed goes. `price_history` and
+    # `benchmark_history` are the stored price SERIES — the same licensing
+    # position as market_data and, at weekly bars over five years of the
+    # index, a far larger thing to be redistributing by accident. The
+    # DELETEs are guarded because the tables are created on the write path
+    # only, so a database that has never had the price worker run against
+    # it does not have them.
+    for table in ("market_data", "price_history", "benchmark_history"):
+        try:
+            cur.execute("DELETE FROM %s" % table)
+        except sqlite3.Error:
+            pass
     cur.execute("DELETE FROM sector_benchmarks WHERE price_derived = 1")
     conn.commit()
     cur.execute("VACUUM")          # actually shrink the file
     conn.commit()
 
     after = {t: count(t) for t in before}
-    leftover = count("market_data")
-    if leftover:
-        raise SystemExit("market_data still holds %d rows" % leftover)
+    for table in ("market_data", "price_history", "benchmark_history"):
+        leftover = count(table)
+        if leftover:
+            raise SystemExit("%s still holds %d rows" % (table, leftover))
     conn.close()
 
     return {"before": before, "after": after,

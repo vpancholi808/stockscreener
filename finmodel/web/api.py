@@ -367,8 +367,16 @@ def portfolio_build(req: BuildRequest):
     if not SERVE_MARKET_DATA:
         for h in out["holdings"]:
             h.pop("pe", None)
-        out["metrics"] = {k: v for k, v in out["metrics"].items()
-                          if not any(p in k for p in PRICE_DERIVED_METRICS)}
+        # By NAME, not by substring. `any(p in k for p in ...)` is the bug
+        # the Streamlit surface already fixed and this one still carried:
+        # "pe" is inside "weighted_oPErating_margin", so the operating
+        # margin — a filed figure, public domain, nothing to do with a
+        # price — was withheld from every unlicensed deployment of the API.
+        # The keys are `weighted_<metric>`, so the metric name is compared
+        # whole.
+        out["metrics"] = {
+            k: v for k, v in out["metrics"].items()
+            if k.replace("weighted_", "", 1) not in PRICE_DERIVED_METRICS}
     out["disclaimer"] = DISCLAIMER
     out["no_recommendation"] = (
         "A screening result, not a recommendation. Allocation here reflects "

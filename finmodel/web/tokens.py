@@ -59,6 +59,14 @@ LIGHT = {
     "down_soft": "rgba(196,85,61,.13)",
     "warn":    "#b4802a",
     "accent":  "#1d4ed8",
+    # The benchmark line on the growth chart. A third series needs a third
+    # hue, and it must not be `up` or `down`: a benchmark is neither good
+    # nor bad, and colouring it with either would make "the index" read as
+    # a judgement. Violet sits far from both in hue AND in greyscale, so
+    # the three lines stay separable with the colour removed — which the
+    # dash pattern also carries, as the only channel that survives
+    # printing.
+    "bench":   "#5b4bc4",
     # glyph opacities (see module docstring)
     "fill_op":   ".10",
     "track_op":  ".13",
@@ -90,6 +98,7 @@ DARK = {
     "down_soft": "rgba(235,132,104,.18)",
     "warn":    "#e0ae55",
     "accent":  "#7ba6ff",
+    "bench":   "#9b8cf0",   # lifted for luminance against black
     # Every fill is roughly doubled: 10% of a colour over white is a tint,
     # 10% over black is the background.
     "fill_op":   ".20",

@@ -551,7 +551,12 @@ with rail_col:
             with _slot:
                 st.markdown(
                     R.list_panel(_kind,
-                                 R.rows_for(_index, _lists.list(_kind)),
+                                 # The weights come from the store, which
+                                 # now carries them, and are merged onto a
+                                 # COPY of each company row — `_index` is
+                                 # the cached index the table reads too.
+                                 R.rows_for(_index, _lists.list(_kind),
+                                            _lists.weights(_kind)),
                                  href_fmt="company?ticker={t}",
                                  add_form=False, message=_msg,
                                  removable=False, frame=False),

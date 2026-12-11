@@ -79,13 +79,17 @@ def check(at: AppTest, label: str) -> bool:
 
 def seed_database() -> int:
     from finmodel.web.loader import compute_benchmarks
-    from finmodel.web.seed import seed, seed_prices
+    from finmodel.web.seed import seed, seed_price_history, seed_prices
     from finmodel.web.store import Database
 
     db = Database()
     db.init_schema()
     seed(db)
     seed_prices(db)
+    # Generated weekly series, so the price-fed panels have something to
+    # draw. The sandbox reaches no feed; `export_dataset.py` empties the
+    # tables, so nothing generated can reach the committed dataset.
+    seed_price_history(db, verbose=False)
     compute_benchmarks(db)
     db.compute_sector_percentiles()
     n = db.stats()["companies"]
@@ -415,6 +419,137 @@ if not priced_metrics_visible():
 else:
     ok("price-derived metrics served when explicitly enabled")
 _ui.SERVE_MARKET_DATA = False
+
+# --------------------------------------------------------------------------
+# The price-fed panels. Three states have to be told apart: the licence
+# gate closed, the table empty, and a real series. The first two look
+# identical as a blank chart, which is exactly why each has to name itself.
+# --------------------------------------------------------------------------
+print("\n[8b] the growth and wealth panels, and what they say when empty")
+import re as _re  # noqa: E402
+
+
+def portfolio_markup() -> str:
+    # The licence flag is part of `series_figures`' cache KEY, so the two
+    # phases below cannot replay each other's answer however the memo is
+    # scoped — which matters because an AppTest run builds its own function
+    # objects and `clear()` from out here does not necessarily reach them.
+    # The caches are cleared as well, because the DATABASE reads are keyed
+    # on neither flag.
+    _ui.clear_caches()
+    a = run("views/portfolio.py")
+    if not check(a, "portfolio page"):
+        return ""
+    body = " ".join(str(e.body) for e in a.get("markdown"))
+    return _re.sub(r"<style>.*?</style>", "", body, flags=_re.S)
+
+
+_ui.SERVE_MARKET_DATA = False
+_closed = portfolio_markup()
+if "SERVE_MARKET_DATA" in _closed and "co-gap gw-gap" in _closed:
+    ok("with the gate closed both panels render an empty state naming it")
+else:
+    fail("the closed gate must name itself, not leave a blank panel")
+if "<svg class=\"gw-c\"" in _closed or "<svg class=\"gw-f\"" in _closed:
+    fail("a chart was drawn with the licence gate closed")
+else:
+    ok("and no chart, no fan and no distribution is drawn")
+if ">Return</th>" in _closed or ">Volatility</th>" in _closed:
+    fail("the price-derived columns appeared with the gate closed")
+else:
+    ok("the holdings table has no Return or Volatility column")
+if "Expected return" in _closed:
+    fail("an expected return was reported with the gate closed")
+else:
+    ok("and no expected-return tile")
+
+_ui.SERVE_MARKET_DATA = True
+_openm = portfolio_markup()
+for marker, label in (('<svg class="gw-c"', "the growth chart"),
+                      ('<svg class="gw-f"', "the fan chart"),
+                      ('class="gw-stats"', "the five-tile stat row"),
+                      ('class="gw-thr"', "the four threshold tiles"),
+                      ("Standard error", "the standard-error column"),
+                      (">Return</th>", "the per-holding return column"),
+                      (">Volatility</th>", "the per-holding volatility column"),
+                      ("Expected return", "the expected-return tile"),
+                      ("the inputs imply", "the Monte Carlo identity")):
+    if marker in _openm:
+        ok("%s is drawn when the series is there" % label)
+    else:
+        fail("%s is missing with a stored series" % label)
+if "arithmetic" in _openm:
+    ok("and the expected return says which annualization it is")
+else:
+    fail("the expected return must say it is the arithmetic mean")
+# The identity, read off the rendered page rather than from the library.
+_m = _re.search(r"Simulated median <b>([-+−\d.]+)%</b>.*?<b>([-+−\d.]+)%</b>",
+                _openm)
+if not _m:
+    fail("the page does not print the implied median beside the simulated one")
+else:
+    _a, _b = (float(x.replace("−", "-").replace("+", "")) for x in _m.groups())
+    if abs(_a - _b) < 1.0:
+        ok("the printed median and the implied median agree to %.2f pp"
+           % abs(_a - _b))
+    else:
+        fail("the printed median is %.2f pp from the implied one — the drift "
+             "and the inputs disagree" % abs(_a - _b))
+_ui.SERVE_MARKET_DATA = False
+_ui.clear_caches()
+
+print("\n[8c] a built book saves into the rail, through list/add/remove")
+
+from finmodel.web import rail as R2  # noqa: E402
+
+at = run("views/portfolio.py")
+if check(at, "portfolio page"):
+    _btn = [b for b in at.button if str(b.label) == "Save to Portfolio"]
+    if not _btn:
+        fail("there is no Save to Portfolio control")
+    else:
+        at.session_state["rail_portfolio"] = [["TYPED", None]]
+        at = _btn[0].click().run()
+        stored = at.session_state.get("rail_portfolio") or []
+        pairs = R2.parse_entries(stored)
+        if not pairs:
+            fail("nothing was stored")
+        elif any(t == "TYPED" for t, _w in pairs):
+            fail("a hand-typed ticker survived a save that says it replaces")
+        elif all(w is not None for _t, w in pairs):
+            ok("%d holdings stored, every one with its weight" % len(pairs))
+        else:
+            fail("a saved holding lost its weight")
+        if len(pairs) <= R2.MAX_TICKERS:
+            ok("and the rail's cap of %d is respected" % R2.MAX_TICKERS)
+        else:
+            fail("the rail stored %d, past its cap of %d"
+                 % (len(pairs), R2.MAX_TICKERS))
+        if at.get("success"):
+            ok("the result says what happened to what was there")
+        else:
+            fail("a destructive save must report what it did")
+
+        # And the screener must render them, with the weights. Each AppTest
+        # is its own session, so the store is handed across explicitly —
+        # in the app both pages share one `st.session_state`, which is
+        # what makes the save visible on the screener at all.
+        _ui.clear_caches()
+        sc = AppTest.from_file("views/screener.py", default_timeout=300)
+        sc.session_state["rail_portfolio"] = list(stored)
+        sc = sc.run()
+        if check(sc, "screener after the save"):
+            body = " ".join(str(e.body) for e in sc.get("markdown"))
+            rows = _re.search(r'<tbody data-rows="portfolio">.*?</tbody>',
+                              body, _re.S)
+            if rows and all(t in rows.group(0) for t, _w in pairs[:3]):
+                ok("the saved holdings appear in the screener's rail")
+            else:
+                fail("the saved holdings did not reach the rail panel")
+            if ">Wt</th>" in body:
+                ok("and the rail draws a Weight column on both surfaces")
+            else:
+                fail("the rail has no Weight column")
 
 # --------------------------------------------------------------------------
 # Frontier page. It needs no database, so it must render on a fresh
