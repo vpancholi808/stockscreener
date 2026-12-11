@@ -173,7 +173,9 @@ jobs:
           # Strips market_data and price-derived benchmarks. The committed
           # copy is filings-only, because a public repository is
           # redistribution and scraped price data is not ours to redistribute.
-          python export_dataset.py --src sp500.db --out data/sp500.db
+          # KEEP_PRICES so this workflow cannot strip a price series that
+          # price-history.yml committed. Both write the same file.
+          KEEP_PRICES=true python export_dataset.py --src sp500.db --out data/sp500.db
 
       - name: Commit the site and dataset to the repository
         run: |

@@ -146,9 +146,17 @@ jobs:
             exit 1
           fi
           # price_history is keyed on CIK, so a company has to exist before
-          # its prices can. --no-prices and --no-profiles: this run is about
-          # the series, and the valuation pass is a second price fetch.
-          ARGS="--sp500 --no-prices --no-profiles"
+          # its prices can.
+          #
+          # The valuation pass runs HERE, in the same run, rather than in a
+          # second workflow. Two workflows that both commit data/sp500.db
+          # are a trap: `market_data` (point-in-time P/E, EV/EBITDA, analyst
+          # targets) and `price_history` (the series) are filled by
+          # different passes, and whichever ran second would export without
+          # the other's tables and commit that — silently undoing the first.
+          # One run loads filings, market_data and the series together, and
+          # one export commits all three.
+          ARGS="--sp500"
           [ "$LIMIT" != "0" ] && ARGS="$ARGS --limit $LIMIT"
           echo "Running: python worker.py $ARGS"
           time python worker.py $ARGS 2>&1 | tail -30
